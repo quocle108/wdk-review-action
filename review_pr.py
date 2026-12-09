@@ -49,7 +49,9 @@ def changed_lines(base, head):
         lines = set()
         for m in re.finditer(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@", sh("git", "diff", "-U0", f"{base}...{head}", "--", path), re.M):
             start, n = int(m.group(1)), int(m.group(2) if m.group(2) is not None else 1)
-            lines |= set(range(start, start + n))
+            # a pure deletion ("+start,0": lines removed after line `start`) touches the lines around the gap,
+            # so a chunk that only lost a line (e.g. a removed @returns) is still reviewed
+            lines |= set(range(start, start + n)) if n else {start, start + 1}
         if lines:
             out[path] = lines
     return out
