@@ -1,0 +1,67 @@
+name: WDK review
+description: A small fine-tuned model reviews the JSDoc and unit tests a pull request changes and comments on the lines.
+branding:
+  icon: check-circle
+  color: green
+
+inputs:
+  model-release:
+    description: Release (tag) of the model repo that holds the GGUF parts; also the cache key.
+    default: model-v6
+  model-repo:
+    description: Repo whose release holds the model.
+    default: quocle108/wdk-review-action
+  ollama-version:
+    description: Ollama version to install.
+    default: 0.40.19
+  github-token:
+    description: Token to download the model and post review comments (needs pull-requests write).
+    default: ${{ github.token }}
+  max-chunks:
+    description: Review at most this many chunks (safety limit for huge PRs).
+    default: "300"
+  fail-on-findings:
+    description: Fail the check when anything is found.
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Cache model
+      id: cache
+      uses: actions/cache@v6
+      with:
+        path: ~/wdk-model
+        key: wdk-review-${{ inputs.model-release }}
+
+    - name: Download model
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: |
+        mkdir -p ~/wdk-model && cd ~/wdk-model
+        gh release download "${{ inputs.model-release }}" --repo "${{ inputs.model-repo }}" --pattern 'wdk-review.gguf.part-*'
+        cat wdk-review.gguf.part-* > wdk-review.gguf && rm wdk-review.gguf.part-*
+
+    - name: Install Ollama and load the model
+      shell: bash
+      run: |
+        curl -fsSL https://ollama.com/install.sh | OLLAMA_VERSION=${{ inputs.ollama-version }} sh > /dev/null
+        curl -s http://localhost:11434/api/version > /dev/null || { (ollama serve > /tmp/ollama.log 2>&1 &) ; sleep 5; }
+        printf 'FROM %s\nPARAMETER temperature 0\nPARAMETER num_ctx 4096\n' ~/wdk-model/wdk-review.gguf > /tmp/Modelfile
+        ollama create wdk-review -f /tmp/Modelfile > /dev/null
+
+    - name: Review
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: |
+        ARGS=(--model wdk-review --max-chunks "${{ inputs.max-chunks }}" --out "$RUNNER_TEMP/wdk-review-findings.json")
+        [ "${{ inputs.fail-on-findings }}" = "true" ] && ARGS+=(--fail-on-findings)
+        if [ "${{ github.event_name }}" = "pull_request" ] || [ "${{ github.event_name }}" = "pull_request_target" ]; then
+          ARGS+=(--base "${{ github.event.pull_request.base.sha }}" --head "${{ github.event.pull_request.head.sha }}" --pr "${{ github.event.pull_request.number }}")
+        else
+          ARGS+=(--all)
+        fi
+        python3 "$GITHUB_ACTION_PATH/review_pr.py" "${ARGS[@]}"

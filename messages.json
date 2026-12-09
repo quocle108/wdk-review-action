@@ -1,0 +1,110 @@
+{
+ "jsdoc/R1": {
+  "message": "JSDoc block must start with a plain-text description before any tags.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-jsdocs/SKILL.md#r1-every-jsdoc-block-must-start-with-a-plain-text-description-before-any-tags"
+ },
+ "jsdoc/R11": {
+  "message": "Use the short type alias, not an inline `import(...)` path.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-jsdocs/SKILL.md#r11-use-short-alias-names-in-jsdoc-not-full-import-paths-inline"
+ },
+ "jsdoc/R12": {
+  "message": "Use `x[]` instead of `Array<x>`, and `Record<string, T>` instead of an index signature.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-jsdocs/SKILL.md#r12-canonical-type-syntax-x-not-arrayx-recordstring-t-not-index-signatures"
+ },
+ "jsdoc/R13": {
+  "message": "Bare `Object` is too vague as a value type; use a specific type.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-jsdocs/SKILL.md#r13-type-precision-ladder-specific-typedef--sdk-type--recordstring-unknown--never-bare-object"
+ },
+ "jsdoc/R17": {
+  "message": "Give each distinct failure condition its own `@throws` tag; don't merge conditions into one.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-jsdocs/SKILL.md#r17-use-throws-for-error-conditions--one-tag-per-distinct-condition"
+ },
+ "jsdoc/R18": {
+  "message": "Link external documentation with `@see`, not in the description text.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-jsdocs/SKILL.md#r18-use-see-for-external-documentation-urls"
+ },
+ "jsdoc/R2": {
+  "message": "Use `{Object}` (capitalized) in @typedef kind-markers and @template constraints, not `{object}`.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-jsdocs/SKILL.md#r2-use-object-capitalized-in-typedef-kind-markers-and-template-constraints-not-object"
+ },
+ "jsdoc/R21": {
+  "message": "No blank line between `*/` and the declaration it documents.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-jsdocs/SKILL.md#r21-no-blank-line-between--and-the-declaration-it-documents"
+ },
+ "jsdoc/R22": {
+  "message": "Define a named @typedef for a structured return type instead of an inline object.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-jsdocs/SKILL.md#r22-define-typedef-for-structured-return-types"
+ },
+ "jsdoc/R25": {
+  "message": "Don't use an inline object type; define a named @typedef (or use the options-bag pattern for a single-use options parameter).",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-jsdocs/SKILL.md#r25-use-named-typedef-for-inline-object-types-in-type-annotations"
+ },
+ "jsdoc/R26": {
+  "message": "Use `undefined` (not `null`) for an uninitialized or cached property.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-jsdocs/SKILL.md#r26-undefined-vs-null-convention"
+ },
+ "jsdoc/R28": {
+  "message": "Description is missing or only restates the name or type; write a meaningful description.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-jsdocs/SKILL.md#r28-every-documented-field-needs-a-meaningful-description"
+ },
+ "jsdoc/R29": {
+  "message": "Public type names must not carry implementation-detail prefixes (Cached, Internal, Resolved, Pending, Tmp).",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-jsdocs/SKILL.md#r29-no-implementation-detail-prefixes-in-public-type-names"
+ },
+ "jsdoc/R3": {
+  "message": "Missing dash between the name and the description.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-jsdocs/SKILL.md#r3-dash-separator-required-in-property-and-param"
+ },
+ "jsdoc/R30": {
+  "message": "Use the SDK's word-break casing (e.g. OnChain, MultiChain, UserOperation) in type, parameter and property names.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-jsdocs/SKILL.md#r30-compound-type-names-use-sdk-aligned-word-break-casing"
+ },
+ "jsdoc/R32": {
+  "message": "Describe what the error represents, not when it is thrown.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-jsdocs/SKILL.md#r32-descriptions-state-what-the-component-is-or-does--nothing-else"
+ },
+ "jsdoc/R34": {
+  "message": "Use `[param]` for a trailing optional parameter and `{T | undefined}` when a required one follows.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-jsdocs/SKILL.md#r34-brackets-for-omittable-params-t--undefined-for-non-omittable-ones"
+ },
+ "jsdoc/R4": {
+  "message": "Don't use `[name=value]` default syntax; state the default in the description.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-jsdocs/SKILL.md#r4-no-paramvalue-default-syntax--state-default-in-description-text"
+ },
+ "jsdoc/R5": {
+  "message": "`@private` is only for class members; drop it from module-level declarations and keep the docs.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-jsdocs/SKILL.md#r5-private-only-on-classnamespace-members-not-module-level-constants"
+ },
+ "jsdoc/R6": {
+  "message": "Private `_` members must carry at least `/** @private */`.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-jsdocs/SKILL.md#r6-private-members-are-marked-private-full-documentation-is-optional-but-encouraged"
+ },
+ "jsdoc/R7": {
+  "message": "`@protected` members need full documentation: description and @type for properties; description, @param for every parameter and @returns for methods.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-jsdocs/SKILL.md#r7-protected-members-need-full-documentation"
+ },
+ "jsdoc/R9": {
+  "message": "Drop `@extends` when the class already uses the `extends` keyword, and give a generic interface its type argument in `@implements`.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-jsdocs/SKILL.md#r9-use-implements-for-interfaces-extends-only-for-real-inheritance"
+ },
+ "tests/R1": {
+  "message": "Assert a concrete value, not existence, type, range or pattern.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-tests/SKILL.md#r1-assert-concrete-values-never-properties-or-types"
+ },
+ "tests/R2": {
+  "message": "Verify the mock call with its exact arguments (toHaveBeenCalledWith).",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-tests/SKILL.md#r2-verify-mock-calls-with-exact-arguments"
+ },
+ "tests/R4": {
+  "message": "Don't call or access `_`-prefixed members (private or protected); test through the public API.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-tests/SKILL.md#r4-only-test-the-public-components-of-the-public-api"
+ },
+ "tests/R5": {
+  "message": "Assert the error's class, its reason when the class takes one, and its message.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-tests/SKILL.md#r5-assert-the-error-class-reason-and-message"
+ },
+ "tests/R7": {
+  "message": "Use `toBe` for primitive values, `toEqual` only for objects and arrays.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-tests/SKILL.md#r7-use-tobe-for-primitives-toequal-only-for-objectsarrays"
+ }
+}
