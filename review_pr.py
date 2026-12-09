@@ -188,7 +188,7 @@ def report(args, result):
     findings = sorted(result["findings"], key=lambda f: (f["file"], f["line"]))
     json.dump(findings, open(args.out, "w"), indent=1)
     plain = findings
-    if args.pr and args.base and os.environ.get("GITHUB_TOKEN"):
+    if args.pr and args.base and os.environ.get("GITHUB_TOKEN") and not args.no_comments:
         try:
             plain = post_review(args, findings)
             print(f"posted {len(findings) - len(plain)} review comment(s)")
@@ -244,6 +244,8 @@ def main():
     p.add_argument("--shard", type=int, default=0, help="review only chunks shard, shard+shards, ... (0-based)")
     p.add_argument("--shards", type=int, default=1)
     p.add_argument("--post", metavar="DIR", help="merge the shard results in DIR/*.json and report them")
+    p.add_argument("--save-only", action="store_true", help="(a share of a split review) save results for --post")
+    p.add_argument("--no-comments", action="store_true", help="report as warnings only, never as PR comments")
     args = p.parse_args()
     if not (args.files or args.all or args.base):
         p.error("give --base, --all or --files")
@@ -264,7 +266,7 @@ def main():
     print(f"{len(todo)} chunk(s) to review with {args.model}" +
           (f" (runner {args.shard + 1} of {args.shards})" if args.shards > 1 else ""), flush=True)
     result = review(args, todo)
-    if args.shards > 1:   # a share of a split review: save it for the post step
+    if args.shards > 1 or args.save_only:   # a share of a split review: save it for the post step
         json.dump(result, open(args.out, "w"))
         return
     report(args, result)

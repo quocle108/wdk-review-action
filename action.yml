@@ -43,6 +43,9 @@ inputs:
   fail-on-findings:
     description: Fail the check when anything is found.
     default: "false"
+  comments:
+    description: Post findings as PR comments (true) or only as warnings on the lines (false).
+    default: "true"
 
 outputs:
   runners:
@@ -93,6 +96,7 @@ runs:
       run: |
         ARGS=(--model wdk-review --max-chunks "${{ inputs.max-chunks }}")
         [ "${{ inputs.fail-on-findings }}" = "true" ] && ARGS+=(--fail-on-findings)
+        [ "${{ inputs.comments }}" = "false" ] && ARGS+=(--no-comments)
         if [ -n "${{ github.event.pull_request.number }}" ]; then
           ARGS+=(--base "${{ github.event.pull_request.base.sha }}" --head "${{ github.event.pull_request.head.sha }}" --pr "${{ github.event.pull_request.number }}")
         else
@@ -100,7 +104,7 @@ runs:
         fi
         case "${{ inputs.step }}" in
           plan)   ARGS+=(--plan --chunks-per-runner "${{ inputs.chunks-per-runner }}" --max-runners "${{ inputs.max-runners }}") ;;
-          review) ARGS+=(--shard "${{ inputs.shard }}" --shards "${{ inputs.shards }}" --out "$RUNNER_TEMP/wdk-review-results/part-${{ inputs.shard }}.json")
+          review) ARGS+=(--save-only --shard "${{ inputs.shard }}" --shards "${{ inputs.shards }}" --out "$RUNNER_TEMP/wdk-review-results/part-${{ inputs.shard }}.json")
                   mkdir -p "$RUNNER_TEMP/wdk-review-results" ;;
           post)   ARGS+=(--post "${{ inputs.results-dir }}" --out "$RUNNER_TEMP/wdk-review-findings.json") ;;
           *)      ARGS+=(--out "$RUNNER_TEMP/wdk-review-findings.json") ;;
