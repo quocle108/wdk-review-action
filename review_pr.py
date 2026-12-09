@@ -104,10 +104,12 @@ def post_review(args, findings):
     ok = commentable_lines(args.base, args.head)
     inline = [f for f in findings if f["line"] in ok.get(f["file"], ())]
     rest = [f for f in findings if f not in inline]
-    if inline:
+    head = sh("git", "rev-parse", args.head).strip()
+    for i in range(0, len(inline), 50):   # big PRs: several reviews of 50 comments (GitHub limits one request)
         gh_api("POST", f"/repos/{repo}/pulls/{pr}/reviews", {
-            "commit_id": sh("git", "rev-parse", args.head).strip(), "event": "COMMENT", "body": "",
-            "comments": [{"path": f["file"], "line": f["line"], "side": "RIGHT", "body": comment_body(f)} for f in inline]})
+            "commit_id": head, "event": "COMMENT", "body": "",
+            "comments": [{"path": f["file"], "line": f["line"], "side": "RIGHT", "body": comment_body(f)}
+                         for f in inline[i:i + 50]]})
     return rest
 
 
