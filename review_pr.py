@@ -127,7 +127,7 @@ def review(args, todo):
 
 # ------------------------------------------------------------------ GitHub
 def gh_api(method, path, body=None):
-    url = os.environ.get("GITHUB_API_URL", "https://api.github.com") + path
+    url = path if path.startswith("http") else os.environ.get("GITHUB_API_URL", "https://api.github.com") + path
     data = json.dumps(body).encode() if body is not None else None
     for attempt in range(6):
         req = urllib.request.Request(url, data, method=method, headers={
@@ -138,15 +138,39 @@ def gh_api(method, path, body=None):
                 raw = r.read()
                 return json.loads(raw) if raw else None
         except urllib.error.HTTPError as e:
+            text = e.read().lower()
             # 403/429 with a rate-limit hint = "slow down" (GitHub's limit on creating content): wait and retry
             limited = e.code == 429 or (e.code == 403 and (e.headers.get("retry-after") or
                                                            e.headers.get("x-ratelimit-remaining") == "0" or
-                                                           b"rate limit" in e.read().lower()))
-            if not limited or attempt == 5:
+                                                           b"rate limit" in text))
+            busy = e.code in (500, 502, 503, 504) and method in ("GET", "DELETE")   # safe to repeat
+            if not (limited or busy) or attempt == 5:
                 raise
-            wait = int(e.headers.get("retry-after") or 60)
-            print(f"  GitHub asks to slow down, waiting {wait}s", flush=True)
+            wait = int(e.headers.get("retry-after") or (60 if limited else 10))
+            print(f"  GitHub {'asks to slow down' if limited else 'is busy'} ({e.code}), waiting {wait}s", flush=True)
             time.sleep(wait)
+
+
+def pages(path):
+    out = []
+    for page in range(1, 300):
+        got = gh_api("GET", f"{path}{'&' if '?' in path else '?'}per_page=100&page={page}")
+        out += got
+        if len(got) < 100:
+            return out
+    return out
+
+
+def pr_lines(repo, pr):
+    """{path: new-side lines GitHub accepts comments on}, from the PR's patches (no checkout of the PR's code)."""
+    out = {}
+    for f in pages(f"/repos/{repo}/pulls/{pr}/files"):
+        lines = set()
+        for m in re.finditer(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@", f.get("patch") or "", re.M):
+            start, n = int(m.group(1)), int(m.group(2) if m.group(2) is not None else 1)
+            lines |= set(range(start, start + n))
+        out[f["filename"]] = lines
+    return out
 
 
 def comment_body(f):
@@ -156,48 +180,65 @@ def comment_body(f):
     return body + "\n" + MARK
 
 
-def post_review(args, findings):
-    """Delete the bot's old comments, post the new ones in reviews of 50. Returns the findings it could NOT post."""
-    repo, pr = os.environ["GITHUB_REPOSITORY"], args.pr
-    old = []
-    for page in range(1, 100):
-        got = gh_api("GET", f"/repos/{repo}/pulls/{pr}/comments?per_page=100&page={page}")
-        old += [c["id"] for c in got if MARK in (c.get("body") or "")]
-        if len(got) < 100:
-            break
-    for cid in old:
-        gh_api("DELETE", f"/repos/{repo}/pulls/comments/{cid}")
-    shown = diff_lines(args.base, args.head, 3)   # GitHub accepts comments only on lines the PR page shows
+def post_review(repo, pr, head, findings):
+    """Delete the bot's old comments on the PR, post the new ones in reviews of 20 comments.
+    After a failed request GitHub may still have created the review, so the bot re-reads its comments and only
+    posts what is missing (no duplicates). Returns the findings it could not place on a line."""
+    for c in pages(f"/repos/{repo}/pulls/{pr}/comments"):
+        if MARK in (c.get("body") or ""):
+            gh_api("DELETE", f"/repos/{repo}/pulls/comments/{c['id']}")
+    shown = pr_lines(repo, pr)
     inline = [f for f in findings if f["line"] in shown.get(f["file"], ())]
-    head = sh("git", "rev-parse", args.head).strip()
-    for i in range(0, len(inline), 50):
-        gh_api("POST", f"/repos/{repo}/pulls/{pr}/reviews", {
-            "commit_id": head, "event": "COMMENT", "body": "",
-            "comments": [{"path": f["file"], "line": f["line"], "side": "RIGHT", "body": comment_body(f)}
-                         for f in inline[i:i + 50]]})
-        if i + 50 < len(inline):
-            time.sleep(2)   # GitHub asks for a pause between requests that create content
-    return [f for f in findings if f not in inline]
+    key = lambda path, line, body: (path, line, body.strip())
+    todo, tries = list(inline), 0
+    while todo and tries < 5:
+        batch = todo[:20]
+        try:
+            gh_api("POST", f"/repos/{repo}/pulls/{pr}/reviews", {
+                "commit_id": head, "event": "COMMENT", "body": "",
+                "comments": [{"path": f["file"], "line": f["line"], "side": "RIGHT", "body": comment_body(f)}
+                             for f in batch]})
+            todo = todo[20:]
+            if todo:
+                time.sleep(2)   # GitHub asks for a pause between requests that create content
+        except urllib.error.HTTPError as e:
+            if e.code < 500:
+                raise
+            tries += 1
+            print(f"  GitHub error {e.code} while posting, checking what arrived", flush=True)
+            time.sleep(15)
+            have = {key(c["path"], c.get("line"), c["body"]) for c in pages(f"/repos/{repo}/pulls/{pr}/comments")
+                    if MARK in (c.get("body") or "")}
+            todo = [f for f in todo if key(f["file"], f["line"], comment_body(f)) not in have]
+    print(f"posted {len(inline) - len(todo)} review comment(s)")
+    return [f for f in findings if f not in inline or f in todo]
 
 
 def esc(s):  # GitHub annotation escaping
     return s.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
 
-def report(args, result):
-    findings = sorted(result["findings"], key=lambda f: (f["file"], f["line"]))
-    json.dump(findings, open(args.out, "w"), indent=1)
-    plain = findings
-    if args.pr and args.base and os.environ.get("GITHUB_TOKEN") and not args.no_comments:
-        try:
-            plain = post_review(args, findings)
-            print(f"posted {len(findings) - len(plain)} review comment(s)")
-        except Exception as e:   # e.g. a fork PR (read-only token): fall back to warnings
-            print(f"could not post review comments ({e}); showing warnings instead")
-    for f in plain:   # plain-text warnings (GitHub shows at most 10 per step; the summary has them all)
+def warnings(findings):
+    for f in findings:   # plain-text warnings (GitHub shows at most 10 per step; the summary has them all)
         skill = "wdk-review-jsdocs" if f["kind"] == "jsdoc" else "wdk-review-tests"
         text = f["message"] + (f"\nSuggestion: {f['suggestion'].strip()}" if f["suggestion"].strip() else "")
         print(f"::warning file={f['file']},line={f['line']},title={skill} {f['rule']}::{esc(text)}")
+
+
+def report(args, result):
+    """--report comments: post PR comments (fallback: warnings); warnings: only warnings; summary: neither
+    (the separate comments workflow posts them). Always: summary table + the results file."""
+    findings = sorted(result["findings"], key=lambda f: (f["file"], f["line"]))
+    head = sh("git", "rev-parse", args.head).strip() if args.base else ""
+    json.dump({"pr": args.pr, "head": head, "findings": findings}, open(args.out, "w"), indent=1)
+    if args.report == "comments" and args.pr and args.base and os.environ.get("GITHUB_TOKEN"):
+        try:
+            warnings(post_review(os.environ["GITHUB_REPOSITORY"], args.pr, head, findings))
+        except Exception as e:   # e.g. a fork PR (read-only token): fall back to warnings
+            print(f"could not post review comments ({e}); showing warnings instead")
+            warnings(findings)
+    elif args.report != "summary":
+        warnings(findings)
 
     runners = f" on {result['runners']} runners" if result.get("runners", 1) > 1 else ""
     lines = [f"## WDK review ({args.model})", "",
@@ -214,6 +255,30 @@ def report(args, result):
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         open(os.environ["GITHUB_STEP_SUMMARY"], "a").write(summary[:1_000_000] + "\n")   # GitHub's 1 MB limit
     sys.exit(1 if findings and args.fail_on_findings else 0)
+
+
+def post_from_file(path):
+    """The comments workflow (trusted, write token, never runs the PR's code): read the review's results file,
+    check every field, post. The file comes from the PR's own run, so for a fork PR it may be tampered with:
+    the PR number must belong to the run's head commit, and every finding must be a known rule on a line of the
+    PR's diff; the text shown is always our own (messages.json), the suggestion is cut to one short code line."""
+    repo, run_head = os.environ["GITHUB_REPOSITORY"], os.environ["WDK_REVIEW_HEAD_SHA"]
+    data = json.load(open(path))
+    pr = int(data["pr"])
+    if gh_api("GET", f"/repos/{repo}/pulls/{pr}")["head"]["sha"] != run_head:
+        sys.exit(f"PR #{pr} does not belong to this run's commit {run_head[:7]}: nothing posted")
+    shown = pr_lines(repo, pr)
+    ok = []
+    for f in data["findings"]:
+        kind, rule, path, line = f.get("kind"), f.get("rule"), f.get("file"), f.get("line")
+        msg = MESSAGES.get(f"{kind}/{rule}")
+        if msg is None or not isinstance(line, int) or line not in shown.get(path, ()):
+            continue
+        sugg = re.sub(r"[`\r\n]", "", str(f.get("suggestion") or ""))[:200]
+        ok.append({"file": path, "line": line, "rule": rule, "kind": kind, "message": msg["message"],
+                   "url": msg["url"], "suggestion": sugg})
+    print(f"{len(ok)} of {len(data['findings'])} finding(s) passed the checks")
+    post_review(repo, pr, run_head, ok[:500])
 
 
 def output(**kv):
@@ -245,8 +310,12 @@ def main():
     p.add_argument("--shards", type=int, default=1)
     p.add_argument("--post", metavar="DIR", help="merge the shard results in DIR/*.json and report them")
     p.add_argument("--save-only", action="store_true", help="(a share of a split review) save results for --post")
-    p.add_argument("--no-comments", action="store_true", help="report as warnings only, never as PR comments")
+    p.add_argument("--report", choices=["comments", "warnings", "summary"], default="comments",
+                   help="comments: PR comments (fallback warnings); warnings: only warnings; summary: table only")
+    p.add_argument("--comments-from", metavar="FILE", help="post the comments of a results file (comments workflow)")
     args = p.parse_args()
+    if args.comments_from:
+        return post_from_file(args.comments_from)
     if not (args.files or args.all or args.base):
         p.error("give --base, --all or --files")
 

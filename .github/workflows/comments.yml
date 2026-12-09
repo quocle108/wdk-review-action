@@ -1,0 +1,24 @@
+# Shared comments workflow: a WDK repo calls it on workflow_run of "WDK review" (see README).
+# It runs with the repo's own token (also for fork PRs), downloads the review's results file, checks every finding
+# (PR number belongs to the run's commit, known rule, line inside the PR's diff, our own message text) and posts
+# the comments. It never checks out or runs the PR's code.
+name: WDK review comments
+
+on:
+  workflow_call:
+
+jobs:
+  comments:
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: wdk-review-findings
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          path: wdk-review-results
+      - uses: quocle108/wdk-review-action@v1
+        with:
+          step: comments
+          results-file: wdk-review-results/wdk-review-findings.json

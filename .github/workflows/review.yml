@@ -1,7 +1,9 @@
-# Shared workflow: a WDK repo calls it from its own workflow (see README). Big PRs are split over several runners.
+# Shared review workflow: a WDK repo calls it on pull_request (see README). Big PRs are split over several runners.
 #   plan   (1 runner)  count the changed chunks, choose the number of runners, warm the model cache
 #   review (N runners) each reviews every N-th chunk and saves its findings
-#   post   (1 runner)  merge the findings, post the PR comments and the summary table
+#   post   (1 runner)  merge the findings, write the summary table and the results file (artifact wdk-review-findings)
+# It only reads the PR (a fork PR's token is read-only). The PR comments are posted by comments.yml, which runs
+# after it with the repo's own token and never touches the PR's code.
 name: WDK review
 
 on:
@@ -13,7 +15,7 @@ on:
       model-repo: { type: string, default: quocle108/wdk-review-action }
       max-chunks: { type: number, default: 3000 }
       fail-on-findings: { type: boolean, default: false }
-      comments: { type: boolean, default: true, description: "PR comments (true) or warnings only (false)" }
+      comments: { type: boolean, default: true, description: "true: comments.yml posts PR comments; false: warnings on the lines" }
 
 jobs:
   plan:
@@ -78,7 +80,7 @@ jobs:
           results-dir: wdk-review-results
           max-chunks: ${{ inputs.max-chunks }}
           fail-on-findings: ${{ inputs.fail-on-findings }}
-          comments: ${{ inputs.comments }}
+          report: ${{ inputs.comments && 'summary' || 'warnings' }}
       - uses: actions/upload-artifact@v7
         with:
           name: wdk-review-findings

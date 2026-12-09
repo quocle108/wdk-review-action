@@ -7,8 +7,9 @@ branding:
 inputs:
   step:
     description: >
-      all = review and report on this runner (default). The shared workflow splits big PRs:
-      plan = count chunks, choose runners, warm the model cache; review = review one share; post = merge and report.
+      all = review and report on this runner (default). The shared workflows use:
+      plan = count chunks, choose runners, warm the model cache; review = review one share; post = merge the shares,
+      write the summary and results file; comments = post the PR comments from a results file (needs no model).
     default: all
   shard:
     description: (step review) which share, 0-based.
@@ -43,9 +44,12 @@ inputs:
   fail-on-findings:
     description: Fail the check when anything is found.
     default: "false"
-  comments:
-    description: Post findings as PR comments (true) or only as warnings on the lines (false).
-    default: "true"
+  report:
+    description: comments = PR comments (fallback warnings); warnings = only warnings on the lines; summary = only the table.
+    default: comments
+  results-file:
+    description: (step comments) the results file of the review run.
+    default: wdk-review-results/wdk-review-findings.json
 
 outputs:
   runners:
@@ -62,7 +66,7 @@ runs:
   using: composite
   steps:
     - name: Cache model
-      if: inputs.step != 'post'
+      if: inputs.step != 'post' && inputs.step != 'comments'
       id: cache
       uses: actions/cache@v6
       with:
@@ -70,7 +74,7 @@ runs:
         key: wdk-review-${{ inputs.model-release }}
 
     - name: Download model
-      if: inputs.step != 'post' && steps.cache.outputs.cache-hit != 'true'
+      if: inputs.step != 'post' && inputs.step != 'comments' && steps.cache.outputs.cache-hit != 'true'
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
@@ -93,10 +97,13 @@ runs:
       shell: bash
       env:
         GITHUB_TOKEN: ${{ inputs.github-token }}
+        WDK_REVIEW_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
       run: |
-        ARGS=(--model wdk-review --max-chunks "${{ inputs.max-chunks }}")
+        if [ "${{ inputs.step }}" = "comments" ]; then
+          exec python3 "$GITHUB_ACTION_PATH/review_pr.py" --comments-from "${{ inputs.results-file }}"
+        fi
+        ARGS=(--model wdk-review --max-chunks "${{ inputs.max-chunks }}" --report "${{ inputs.report }}")
         [ "${{ inputs.fail-on-findings }}" = "true" ] && ARGS+=(--fail-on-findings)
-        [ "${{ inputs.comments }}" = "false" ] && ARGS+=(--no-comments)
         if [ -n "${{ github.event.pull_request.number }}" ]; then
           ARGS+=(--base "${{ github.event.pull_request.base.sha }}" --head "${{ github.event.pull_request.head.sha }}" --pr "${{ github.event.pull_request.number }}")
         else
