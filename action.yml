@@ -5,6 +5,26 @@ branding:
   color: green
 
 inputs:
+  step:
+    description: >
+      all = review and report on this runner (default). The shared workflow splits big PRs:
+      plan = count chunks, choose runners, warm the model cache; review = review one share; post = merge and report.
+    default: all
+  shard:
+    description: (step review) which share, 0-based.
+    default: "0"
+  shards:
+    description: (step review) how many shares.
+    default: "1"
+  results-dir:
+    description: (step post) folder with the shares' result files.
+    default: wdk-review-results
+  chunks-per-runner:
+    description: (step plan) one runner per this many chunks.
+    default: "50"
+  max-runners:
+    description: (step plan) at most this many runners.
+    default: "16"
   model-release:
     description: Release (tag) of the model repo that holds the GGUF parts; also the cache key.
     default: model-v6
@@ -18,16 +38,28 @@ inputs:
     description: Token to download the model and post review comments (needs pull-requests write).
     default: ${{ github.token }}
   max-chunks:
-    description: Review at most this many chunks (safety limit for huge PRs).
-    default: "300"
+    description: Review at most this many chunks (safety limit).
+    default: "3000"
   fail-on-findings:
     description: Fail the check when anything is found.
     default: "false"
+
+outputs:
+  runners:
+    description: (step plan) number of runners to use.
+    value: ${{ steps.plan.outputs.runners }}
+  shards:
+    description: (step plan) JSON list of share numbers, for a matrix.
+    value: ${{ steps.plan.outputs.shards }}
+  chunks:
+    description: (step plan) number of chunks to review.
+    value: ${{ steps.plan.outputs.chunks }}
 
 runs:
   using: composite
   steps:
     - name: Cache model
+      if: inputs.step != 'post'
       id: cache
       uses: actions/cache@v6
       with:
@@ -35,7 +67,7 @@ runs:
         key: wdk-review-${{ inputs.model-release }}
 
     - name: Download model
-      if: steps.cache.outputs.cache-hit != 'true'
+      if: inputs.step != 'post' && steps.cache.outputs.cache-hit != 'true'
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
@@ -45,6 +77,7 @@ runs:
         cat wdk-review.gguf.part-* > wdk-review.gguf && rm wdk-review.gguf.part-*
 
     - name: Install Ollama and load the model
+      if: inputs.step == 'all' || inputs.step == 'review'
       shell: bash
       run: |
         curl -fsSL https://ollama.com/install.sh | OLLAMA_VERSION=${{ inputs.ollama-version }} sh > /dev/null
@@ -53,15 +86,23 @@ runs:
         ollama create wdk-review -f /tmp/Modelfile > /dev/null
 
     - name: Review
+      id: plan
       shell: bash
       env:
         GITHUB_TOKEN: ${{ inputs.github-token }}
       run: |
-        ARGS=(--model wdk-review --max-chunks "${{ inputs.max-chunks }}" --out "$RUNNER_TEMP/wdk-review-findings.json")
+        ARGS=(--model wdk-review --max-chunks "${{ inputs.max-chunks }}")
         [ "${{ inputs.fail-on-findings }}" = "true" ] && ARGS+=(--fail-on-findings)
-        if [ "${{ github.event_name }}" = "pull_request" ] || [ "${{ github.event_name }}" = "pull_request_target" ]; then
+        if [ -n "${{ github.event.pull_request.number }}" ]; then
           ARGS+=(--base "${{ github.event.pull_request.base.sha }}" --head "${{ github.event.pull_request.head.sha }}" --pr "${{ github.event.pull_request.number }}")
         else
           ARGS+=(--all)
         fi
+        case "${{ inputs.step }}" in
+          plan)   ARGS+=(--plan --chunks-per-runner "${{ inputs.chunks-per-runner }}" --max-runners "${{ inputs.max-runners }}") ;;
+          review) ARGS+=(--shard "${{ inputs.shard }}" --shards "${{ inputs.shards }}" --out "$RUNNER_TEMP/wdk-review-results/part-${{ inputs.shard }}.json")
+                  mkdir -p "$RUNNER_TEMP/wdk-review-results" ;;
+          post)   ARGS+=(--post "${{ inputs.results-dir }}" --out "$RUNNER_TEMP/wdk-review-findings.json") ;;
+          *)      ARGS+=(--out "$RUNNER_TEMP/wdk-review-findings.json") ;;
+        esac
         python3 "$GITHUB_ACTION_PATH/review_pr.py" "${ARGS[@]}"

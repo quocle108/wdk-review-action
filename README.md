@@ -14,18 +14,18 @@ Rules come from [wdk-agent-skills](https://github.com/tetherto/wdk-agent-skills)
 ```yaml
 name: WDK review
 on: pull_request
-permissions: { contents: read, pull-requests: write }
 jobs:
   review:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-        with: { fetch-depth: 0 }
-      - uses: quocle108/wdk-review-action@v1
+    uses: quocle108/wdk-review-action/.github/workflows/review.yml@v1
+    permissions: { contents: read, pull-requests: write }
 ```
 
-On a pull request it reviews only the chunks the PR changed (about 2–3 minutes). Run on anything else
-(e.g. `workflow_dispatch`) it reviews every chunk. Inputs: see `action.yml` (`fail-on-findings`, `max-chunks`, …).
+It reviews only the chunks the PR changed. Big PRs are split over several runners in parallel (one per 50 chunks,
+at most 16; free on public repos): a 2,000-chunk change takes about 15 minutes instead of hours.
+Inputs (`with:`): `max-runners`, `chunks-per-runner`, `fail-on-findings`, `max-chunks`, `model-release`.
+
+Single runner, without splitting: use the action directly as a step after `actions/checkout` (with `fetch-depth: 0`):
+`- uses: quocle108/wdk-review-action@v1`.
 
 ## What's inside
 

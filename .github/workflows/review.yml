@@ -1,0 +1,84 @@
+# Shared workflow: a WDK repo calls it from its own workflow (see README). Big PRs are split over several runners.
+#   plan   (1 runner)  count the changed chunks, choose the number of runners, warm the model cache
+#   review (N runners) each reviews every N-th chunk and saves its findings
+#   post   (1 runner)  merge the findings, post the PR comments and the summary table
+name: WDK review
+
+on:
+  workflow_call:
+    inputs:
+      max-runners: { type: number, default: 16, description: "at most this many runners for one PR" }
+      chunks-per-runner: { type: number, default: 50, description: "one runner per this many chunks" }
+      model-release: { type: string, default: model-v6 }
+      model-repo: { type: string, default: quocle108/wdk-review-action }
+      max-chunks: { type: number, default: 3000 }
+      fail-on-findings: { type: boolean, default: false }
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      runners: ${{ steps.plan.outputs.runners }}
+      shards: ${{ steps.plan.outputs.shards }}
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - id: plan
+        uses: quocle108/wdk-review-action@v1
+        with:
+          step: plan
+          max-runners: ${{ inputs.max-runners }}
+          chunks-per-runner: ${{ inputs.chunks-per-runner }}
+          model-release: ${{ inputs.model-release }}
+          model-repo: ${{ inputs.model-repo }}
+          max-chunks: ${{ inputs.max-chunks }}
+
+  review:
+    needs: plan
+    if: needs.plan.outputs.runners != '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - uses: quocle108/wdk-review-action@v1
+        with:
+          step: review
+          shard: ${{ matrix.shard }}
+          shards: ${{ needs.plan.outputs.runners }}
+          model-release: ${{ inputs.model-release }}
+          model-repo: ${{ inputs.model-repo }}
+          max-chunks: ${{ inputs.max-chunks }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wdk-review-part-${{ matrix.shard }}
+          path: ${{ runner.temp }}/wdk-review-results/
+          retention-days: 3
+
+  post:
+    needs: [plan, review]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: wdk-review-part-*
+          path: wdk-review-results
+          merge-multiple: true
+      - uses: quocle108/wdk-review-action@v1
+        with:
+          step: post
+          results-dir: wdk-review-results
+          max-chunks: ${{ inputs.max-chunks }}
+          fail-on-findings: ${{ inputs.fail-on-findings }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wdk-review-findings
+          path: ${{ runner.temp }}/wdk-review-findings.json
+          retention-days: 14
