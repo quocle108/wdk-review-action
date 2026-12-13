@@ -1,13 +1,15 @@
 """Cut WDK files into review chunks, exactly like the training data (so the model sees what it was trained on).
 
 Copied from experiment/build_dataset.py (jsdoc_chunks, private_chunks, test_chunks) and dataset/dataset.py
-(oneliner_chunks, bare_member_chunks, source_chunks). `check_same.py` proves the copy gives the same chunks.
+(oneliner_chunks, bare_member_chunks, source_chunks, dts_chunks). `check_same.py` proves the copy gives the same chunks.
 engine.py is a copy of dataset/engine.py; here it is used ONLY to cut chunks and to skip chunks the model was never
 trained on (`undecidable`), never to report a finding: findings come from the model alone.
 """
 import re
 
 import engine as E
+import facts as FA   # phase 3 (data-v14): fact packs; a copy of dataset/facts.py (check_same.py proves it)
+import facts4 as F4  # phase 4 (data-v15): PR-diff packs; a copy of dataset/facts4.py (check_same.py proves it)
 
 MAX_LINES = 40
 
@@ -95,8 +97,22 @@ def source_chunks(path, lines):
     return out + list(private_chunks(path, lines)) + list(bare_member_chunks(path, lines))
 
 
+def dts_chunks(path, lines):
+    """One top-level `class` / `interface` declaration of a .d.ts file plus the JSDoc block right above it."""
+    for i, l in enumerate(lines):
+        if not re.match(E.DTS_DECL, l) or i == 0 or not lines[i - 1].strip().endswith("*/"):
+            continue
+        k = i - 1
+        while k >= 0 and not lines[k].strip().startswith("/**"):
+            k -= 1
+        if k >= 0 and i - k + 1 <= MAX_LINES:
+            yield {"kind": "dts", "file": path, "start": k + 1, "lines": lines[k:i + 1]}
+
+
 def kind_of(path):
-    """'jsdoc' for source files, 'tests' for unit tests, None for files the model doesn't review."""
+    """'jsdoc' for source files, 'tests' for unit tests, 'dts' for types/**/*.d.ts, None for files the model doesn't review."""
+    if re.match(r"^types/.*\.d\.ts$", path):                  # training: <repo>/types/**/*.d.ts
+        return "dts"
     if not path.endswith(".js"):
         return None
     if re.match(r"^test[^/]*/", path) and path.endswith(".test.js"):   # training: <repo>/test*/**/*.test.js
@@ -113,11 +129,61 @@ def file_chunks(path, lines):
     kind = kind_of(path)
     if kind is None:
         return []
-    cs = list(test_chunks(path, lines)) if kind == "tests" else source_chunks(path, lines)
+    cs = list(test_chunks(path, lines)) if kind == "tests" else list(dts_chunks(path, lines)) if kind == "dts" \
+        else source_chunks(path, lines)
     return [c for c in cs if not E.undecidable(c["kind"], c["lines"])]
+
+
+def pack_chunks(path, lines, res):
+    """Round 10 context packs of one file (engine.py "context packs"): a unit-test file gives one "testsuite" pack per
+    method-level describe, a src/ file one "testcov" pack per class that has a paired unit-test file. `res` is an
+    engine.Resolver for the repo checkout. Undecidable packs and packs over engine.PACK_MAX_CHARS are left out, as in
+    training (dataset/build_v11.py). Phase 2 (data-v13): a src/ file also gives one "method" pack per documented class
+    member (class JSDoc + class line + the member's JSDoc and body; dataset/build_v13.py)."""
+    kind = kind_of(path)
+    if kind == "tests":
+        packs = E.suite_packs(path, lines, res)
+    elif kind == "jsdoc" and path.startswith("src/"):
+        packs = E.cov_packs(path, lines, res) + E.method_packs(path, lines)   # phase 2: one "method" pack per member
+    else:
+        return []
+    return [p for p in packs if not E.pack_undecidable(p, res)]
+
+
+def render_pack(c, display_path, repo_name):
+    """The user message of a pack, exactly as in training (source/test context shown as <repo>/<path>)."""
+    ctx = c.get("ctx")
+    src = None
+    if c["kind"] == "testsuite" and ctx:
+        src = f"{repo_name}/{ctx['src']}"
+    elif c["kind"] == "testcov":
+        src = f"{repo_name}/{ctx['test']}"
+    return E.render_pack(c, display_path, src)
 
 
 def render(c, display_path):
     """The user message, exactly as in training: path, line range, numbered lines."""
     body = "\n".join(f"{c['start'] + n:>4} | {l}" for n, l in enumerate(c["lines"]))
     return f"FILE: {display_path}\nLINES: {c['start']}-{c['start'] + len(c['lines']) - 1}\n{body}"
+
+
+def fact_chunks(path, lines, fx):
+    """Phase 3 (data-v14) fact packs of one repo file (facts.py, kinds contract / imports / exports for src/, typesindex
+    for index.js, dtspair / dtsfile for types/src/**.d.ts, mocks for unit tests). `fx` = facts.Facts of the checkout
+    (node_modules after `npm ci`, sibling WDK checkouts from WDK_REVIEW_SIBLINGS). Packs with an unknown fact are left
+    out, exactly as in training (dataset/build_v14.py): the rule stays silent. `lines` is unused (facts read the disk)."""
+    if fx is None:
+        return []
+    return [p for p in FA.file_packs(fx, path) if not FA.undecidable(p)]
+
+
+def render_fact(c, display_path):
+    """The user message of a fact pack, exactly as in training."""
+    return FA.render(c, display_path)
+
+
+def diff_chunks(base_rev, targets):
+    """Phase 4 (data-v15) PR-diff packs of the changed files `targets` (facts4.py: dtsdiff, deprecdiff, throwdiff): the
+    head side is the checkout, the base side is `git show <base_rev>:<path>`. Undecidable packs are left out, exactly as in
+    training (dataset/build_v15.py): the rule stays silent."""
+    return [p for p in F4.pr_packs(".", base_rev, None, rels=list(targets)) if not F4.undecidable(p)]

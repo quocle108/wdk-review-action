@@ -1,0 +1,256 @@
+{
+ "_doc": "Per-rule switch read by review_pr.py, keyed <skill>/<rule> (63 rules: jsdocs 35, tests 11, errors 8, dts 9). mode: on = normal finding (counts for --fail-on-findings); advisory = posted with an (advisory) label, never fails the check; off = dropped. threshold: minimum model confidence (0.0 = none). Set from GATE_R12.json by training/make_rules.py: PASS -> on, too few cases / FAIL -> advisory, recall 0 or not trained -> off. Set from GATE_R12.json by training/make_rules.py: PASS -> on, too few cases / FAIL -> advisory, recall 0 or not trained -> off.",
+ "jsdocs/R1": {
+  "mode": "on",
+  "threshold": 0.0
+ },
+ "jsdocs/R2": {
+  "mode": "advisory",
+  "threshold": 0.0
+ },
+ "jsdocs/R3": {
+  "mode": "on",
+  "threshold": 0.0
+ },
+ "jsdocs/R4": {
+  "mode": "on",
+  "threshold": 0.0
+ },
+ "jsdocs/R5": {
+  "mode": "on",
+  "threshold": 0.0
+ },
+ "jsdocs/R6": {
+  "mode": "advisory",
+  "threshold": 0.0
+ },
+ "jsdocs/R7": {
+  "mode": "on",
+  "threshold": 0.0
+ },
+ "jsdocs/R8": {
+  "mode": "on",
+  "threshold": 0.0
+ },
+ "jsdocs/R9": {
+  "mode": "on",
+  "threshold": 0.0,
+  "suggestion": false
+ },
+ "jsdocs/R10": {
+  "mode": "advisory",
+  "threshold": 0.9917
+ },
+ "jsdocs/R11": {
+  "mode": "on",
+  "threshold": 0.0
+ },
+ "jsdocs/R12": {
+  "mode": "advisory",
+  "threshold": 0.0
+ },
+ "jsdocs/R13": {
+  "mode": "on",
+  "threshold": 0.0
+ },
+ "jsdocs/R14": {
+  "mode": "off",
+  "threshold": 0.0
+ },
+ "jsdocs/R15": {
+  "mode": "off",
+  "threshold": 0.0
+ },
+ "jsdocs/R16": {
+  "mode": "on",
+  "threshold": 0.0
+ },
+ "jsdocs/R17": {
+  "mode": "advisory",
+  "threshold": 0.9997
+ },
+ "jsdocs/R18": {
+  "mode": "on",
+  "threshold": 0.0
+ },
+ "jsdocs/R19": {
+  "mode": "on",
+  "threshold": 0.0
+ },
+ "jsdocs/R20": {
+  "mode": "off",
+  "threshold": 0.0
+ },
+ "jsdocs/R21": {
+  "mode": "on",
+  "threshold": 0.0
+ },
+ "jsdocs/R22": {
+  "mode": "advisory",
+  "threshold": 0.0
+ },
+ "jsdocs/R23": {
+  "mode": "on",
+  "threshold": 0.0
+ },
+ "jsdocs/R24": {
+  "mode": "on",
+  "threshold": 0.9897
+ },
+ "jsdocs/R25": {
+  "mode": "on",
+  "threshold": 0.0
+ },
+ "jsdocs/R26": {
+  "mode": "on",
+  "threshold": 0.0
+ },
+ "jsdocs/R27": {
+  "mode": "advisory",
+  "threshold": 0.0
+ },
+ "jsdocs/R28": {
+  "mode": "advisory",
+  "threshold": 0.9921
+ },
+ "jsdocs/R29": {
+  "mode": "on",
+  "threshold": 0.0
+ },
+ "jsdocs/R30": {
+  "mode": "on",
+  "threshold": 0.0
+ },
+ "jsdocs/R31": {
+  "mode": "on",
+  "threshold": 0.7739
+ },
+ "jsdocs/R32": {
+  "mode": "on",
+  "threshold": 0.0
+ },
+ "jsdocs/R33": {
+  "mode": "off",
+  "threshold": 0.0
+ },
+ "jsdocs/R34": {
+  "mode": "on",
+  "threshold": 0.0
+ },
+ "jsdocs/R35": {
+  "mode": "advisory",
+  "threshold": 0.0
+ },
+ "tests/R1": {
+  "mode": "on",
+  "threshold": 0.0
+ },
+ "tests/R2": {
+  "mode": "on",
+  "threshold": 0.0
+ },
+ "tests/R3": {
+  "mode": "on",
+  "threshold": 0.776
+ },
+ "tests/R4": {
+  "mode": "on",
+  "threshold": 0.0
+ },
+ "tests/R5": {
+  "mode": "on",
+  "threshold": 0.9944
+ },
+ "tests/R6": {
+  "mode": "advisory",
+  "threshold": 0.9974
+ },
+ "tests/R7": {
+  "mode": "on",
+  "threshold": 0.0
+ },
+ "tests/R8": {
+  "mode": "on",
+  "threshold": 0.0
+ },
+ "tests/R9": {
+  "mode": "advisory",
+  "threshold": 0.0
+ },
+ "tests/R10": {
+  "mode": "advisory",
+  "threshold": 0.0
+ },
+ "tests/R11": {
+  "mode": "on",
+  "threshold": 0.0
+ },
+ "errors/E1": {
+  "mode": "on",
+  "threshold": 0.9275
+ },
+ "errors/E2": {
+  "mode": "advisory",
+  "threshold": 0.0
+ },
+ "errors/E3": {
+  "mode": "off",
+  "threshold": 0.0
+ },
+ "errors/E4": {
+  "mode": "on",
+  "threshold": 0.0
+ },
+ "errors/E5": {
+  "mode": "advisory",
+  "threshold": 0.0
+ },
+ "errors/E6": {
+  "mode": "on",
+  "threshold": 0.0
+ },
+ "errors/E7": {
+  "mode": "on",
+  "threshold": 0.0
+ },
+ "errors/E8": {
+  "mode": "advisory",
+  "threshold": 0.0
+ },
+ "dts/TD1": {
+  "mode": "advisory",
+  "threshold": 0.0
+ },
+ "dts/TD2": {
+  "mode": "advisory",
+  "threshold": 0.0
+ },
+ "dts/TD3": {
+  "mode": "advisory",
+  "threshold": 0.0
+ },
+ "dts/TD4": {
+  "mode": "advisory",
+  "threshold": 0.0
+ },
+ "dts/TD5": {
+  "mode": "on",
+  "threshold": 0.0
+ },
+ "dts/TD6": {
+  "mode": "advisory",
+  "threshold": 0.0
+ },
+ "dts/TD7": {
+  "mode": "on",
+  "threshold": 0.0
+ },
+ "dts/TD8": {
+  "mode": "on",
+  "threshold": 0.0
+ },
+ "dts/TD9": {
+  "mode": "off",
+  "threshold": 0.0
+ }
+}

@@ -18,7 +18,7 @@ jobs:
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ github.token }}
           path: wdk-review-results
-      - uses: quocle108/wdk-review-action@v1
+      - uses: quocle108/wdk-review-action@v2
         with:
           step: comments
           results-file: wdk-review-results/wdk-review-findings.json

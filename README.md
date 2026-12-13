@@ -1,11 +1,16 @@
 # wdk-review-action
 
-A small fine-tuned model (Granite 4.2 3B + LoRA, 4-bit GGUF, run by Ollama on the CPU) reviews the JSDoc and unit
-tests a pull request changes, and comments on the lines:
+A small fine-tuned model (Granite 4.2 3B + LoRA, 4-bit GGUF, run by Ollama on the CPU) reviews what a pull request
+changes against the WDK review skills (jsdocs, tests, errors, dts) and comments on the lines:
 
 > **[R3](https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-jsdocs/SKILL.md#r3-dash-separator-required-in-property-and-param)** Missing dash between the name and the description.
 
-Rules come from [wdk-agent-skills](https://github.com/tetherto/wdk-agent-skills) (`wdk-review-jsdocs`, `wdk-review-tests`).
+Rules come from [wdk-agent-skills](https://github.com/tetherto/wdk-agent-skills) (`wdk-review-jsdocs`, `wdk-review-tests`,
+`wdk-review-errors`, `wdk-review-dts`). Each rule has a switch in `rules.json`: **on** (normal comment), **advisory**
+(posted as a suggestion, never fails the check) or **off**, plus a confidence threshold; rules are switched on only
+after passing their gate (>= 99.9% of clean code left alone). The model sees one JSDoc block / test, or a pack
+(a method with its body, a test suite, the PR diff of a public API, or code plus facts a script reads from other files
+and `node_modules`; the action runs `npm ci --ignore-scripts` for that, never executing the PR's code).
 
 ## Use
 
@@ -20,7 +25,7 @@ on:
     branches: [main, develop]
 jobs:
   review:
-    uses: quocle108/wdk-review-action/.github/workflows/review.yml@v1
+    uses: quocle108/wdk-review-action/.github/workflows/review.yml@v2
     permissions: { contents: read }
 ```
 
@@ -35,7 +40,7 @@ on:
     types: [completed]
 jobs:
   comments:
-    uses: quocle108/wdk-review-action/.github/workflows/comments.yml@v1
+    uses: quocle108/wdk-review-action/.github/workflows/comments.yml@v2
     permissions: { actions: read, pull-requests: write }
 ```
 
@@ -48,7 +53,7 @@ Why two workflows: a PR from a fork gets a read-only token, so the review can't 
 with the repo's token, reads only the review's results file and checks every finding (the PR number must belong to
 the reviewed commit, a known rule, a line inside the PR's diff; the text is always the rule's own message).
 
-Single runner, no split, no fork support: `- uses: quocle108/wdk-review-action@v1` as a step after
+Single runner, no split, no fork support: `- uses: quocle108/wdk-review-action@v2` as a step after
 `actions/checkout` (with `fetch-depth: 0`), with `pull-requests: write`.
 
 ## What's inside
@@ -56,6 +61,7 @@ Single runner, no split, no fork support: `- uses: quocle108/wdk-review-action@v
 - `review_pr.py`: finds the changed chunks, asks the model, posts the review (standard Python 3 only).
 - `chunks.py`, `engine.py`: cut files into chunks exactly like the training data. `engine.py` is used only to cut
   chunks and to skip the ones the model was never trained on; findings come from the model alone.
-- `messages.json`: the official message and skill link of every rule.
-- The model is in the release `model-v6` (split into parts because of GitHub's 2 GB file limit); it is cached
+- `messages.json`: the official message and skill link of every rule; `rules.json`: the per-rule switch and threshold.
+- `facts.py`, `facts4.py`: read facts from other files and the PR diff (parent `@throws`, exports, imports, .d.ts).
+- The model is in the release `model-v12` (split into parts because of GitHub's 2 GB file limit); it is cached
   per repo after the first run.

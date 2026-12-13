@@ -11,7 +11,7 @@ on:
     inputs:
       max-runners: { type: number, default: 16, description: "at most this many runners for one PR" }
       chunks-per-runner: { type: number, default: 50, description: "one runner per this many chunks" }
-      model-release: { type: string, default: model-v6 }
+      model-release: { type: string, default: model-v12 }
       model-repo: { type: string, default: quocle108/wdk-review-action }
       max-chunks: { type: number, default: 3000 }
       fail-on-findings: { type: boolean, default: false }
@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@v7
         with: { fetch-depth: 0 }
       - id: plan
-        uses: quocle108/wdk-review-action@v1
+        uses: quocle108/wdk-review-action@v2
         with:
           step: plan
           max-runners: ${{ inputs.max-runners }}
@@ -48,7 +48,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with: { fetch-depth: 0 }
-      - uses: quocle108/wdk-review-action@v1
+      - uses: quocle108/wdk-review-action@v2
         with:
           step: review
           shard: ${{ matrix.shard }}
@@ -74,7 +74,7 @@ jobs:
           pattern: wdk-review-part-*
           path: wdk-review-results
           merge-multiple: true
-      - uses: quocle108/wdk-review-action@v1
+      - uses: quocle108/wdk-review-action@v2
         with:
           step: post
           results-dir: wdk-review-results

@@ -10,7 +10,7 @@ Big PRs are split over several runners (the shared workflow does this):
   python3 review_pr.py --base B --head H --post DIR --pr 12                  # merge DIR/*.json and report
 
 Steps:
-  1. git diff -> changed files and lines (only src/**/*.js, index.js, test*/**/*.test.js); a pure deletion touches the
+  1. git diff -> changed files and lines (only src/**/*.js, index.js, test*/**/*.test.js, types/**/*.d.ts); a pure deletion touches the
      lines around the gap
   2. cut each changed file into chunks exactly like the training data (chunks.py), keep chunks that touch a changed line
   3. ask the model (Ollama, raw prompt = the training format, JSON schema forced) about each chunk
@@ -28,11 +28,59 @@ import chunks as C  # noqa: E402
 SYSTEM = {   # must be the same text as in training (dataset/dataset.py SYSTEM)
     "jsdoc": "Review this WDK code chunk for JSDoc rule violations (wdk-review-jsdocs). Answer with JSON findings.",
     "tests": "Review this WDK unit test for test rule violations (wdk-review-tests). Answer with JSON findings.",
+    "dts": "Review this WDK .d.ts declaration for type definition rule violations (wdk-review-dts). Answer with JSON findings.",
+    "testsuite": "Review this WDK test suite for test rule violations (wdk-review-tests). Answer with JSON findings.",
+    "testcov": "Review this WDK class's public methods for missing unit tests (wdk-review-tests). Answer with JSON findings.",
+    "method": "Review this WDK method for JSDoc and error rule violations (wdk-review-jsdocs, wdk-review-errors). Answer with JSON findings.",
+    "contract": "Review this WDK class member against its super-class contract (wdk-review-jsdocs, wdk-review-errors). Answer with JSON findings.",
+    "imports": "Review this WDK file's type imports (wdk-review-jsdocs). Answer with JSON findings.",
+    "dtspair": "Review this WDK .d.ts declaration against its JavaScript source (wdk-review-jsdocs). Answer with JSON findings.",
+    "exports": "Review whether the types this WDK public member references are exported (wdk-review-dts). Answer with JSON findings.",
+    "typesindex": "Review this WDK index.js's type re-exports against types/index.d.ts (wdk-review-dts). Answer with JSON findings.",
+    "dtsfile": "Review this WDK .d.ts file for internal types (wdk-review-dts). Answer with JSON findings.",
+    "mocks": "Review this WDK unit test file's module mocks (wdk-review-tests). Answer with JSON findings.",
+    "dtsdiff": "Review this WDK pull request change of a public member against its .d.ts declaration (wdk-review-dts). Answer with JSON findings.",
+    "deprecdiff": "Review this WDK pull request's newly deprecated type (wdk-review-jsdocs). Answer with JSON findings.",
+    "throwdiff": "Review this WDK pull request's changed error guards (wdk-review-errors). Answer with JSON findings.",
 }
+# phase 3 (data-v14): fact packs = code + FACTS that ci/facts.py looks up in other files, node_modules (`npm ci` first)
+# and sibling WDK checkouts (WDK_REVIEW_SIBLINGS); contract R8 E1 E2 E4, imports R10 R24, dtspair R23, exports TD3 TD4
+# TD5 TD6, typesindex TD2, dtsfile TD6, mocks R9
+FACT_KINDS = ("contract", "imports", "dtspair", "exports", "typesindex", "dtsfile", "mocks")
+# phase 4 (data-v15): PR-diff packs = the head code + FACTS that ci/facts4.py reads from the PR's base side (git):
+# dtsdiff TD1 (TD9 is reported as TD1), deprecdiff R35, throwdiff E5. Only with --base (they need the diff).
+DIFF_KINDS = ("dtsdiff", "deprecdiff", "throwdiff")
+PACK_KINDS = ("testsuite", "testcov", "method") + FACT_KINDS + DIFF_KINDS   # method: phase 2 (data-v13)
 # the official message per rule (from <kind>/<rule>/rule.yaml) and a link to the rule in the skill (wdk-agent-skills);
 # regenerate with check_same.py. The model picks the rule and line; the text shown to people is always the rule's
 # own message, never the model's wording.
 MESSAGES = json.load(open(os.path.join(HERE, "messages.json")))
+# the rules each input kind was trained on: messages.json holds exactly the rule.yaml files with status "trained"
+# (check_same.py rewrites it), keyed "<kind>/<rule>". A finding whose rule is not in its kind's set is noise (round 10:
+# R4, a "tests" rule, reported inside a testsuite pack) and is dropped.
+KIND_RULES = {}
+for _key in MESSAGES:
+    _kind, _rule = _key.split("/")
+    KIND_RULES.setdefault(_kind, set()).add(_rule)
+# per-rule switch (rules.json, keyed "<skill>/<rule>", all 63 rules of the 4 skills): "on" = a normal finding,
+# "advisory" = posted with an "(advisory)" label and never counted for --fail-on-findings, "off" = dropped. "threshold"
+# (default 0.0) = the minimum confidence (the model's probability of reporting a finding in that pack, from Ollama's
+# logprobs); a finding of a rule with a threshold > 0 and no readable confidence is dropped (silent when unsure).
+RULES = {k: v for k, v in json.load(open(os.path.join(HERE, "rules.json"))).items() if not k.startswith("_")}
+TEST_KINDS = ("tests", "testsuite", "testcov", "mocks")
+
+
+def skill_of(kind, rule):
+    """jsdocs / tests / errors / dts: the skill a (kind, rule) finding belongs to (rules.json and comment titles)."""
+    return "errors" if rule.startswith("E") else "dts" if rule.startswith("TD") else "tests" if kind in TEST_KINDS else "jsdocs"
+
+
+def switch(kind, rule):
+    """(mode, threshold) of a rule; a rule missing from rules.json is advisory."""
+    r = RULES.get(f"{skill_of(kind, rule)}/{rule}") or {}
+    return r.get("mode", "advisory"), float(r.get("threshold", 0.0))
+
+
 SCHEMA = {   # forces valid JSON in the trained shape; the model still decides everything inside it
     "type": "object", "required": ["findings"],
     "properties": {"findings": {"type": "array", "items": {
@@ -69,11 +117,30 @@ def select_chunks(args):
     else:
         targets = diff_lines(args.base, args.head, 0)
     todo = []
+    res = C.E.Resolver(".", os.environ.get("WDK_REVIEW_SIBLINGS")) if args.packs else None
+    fx = C.FA.Facts(".", os.environ.get("WDK_REVIEW_SIBLINGS")) if args.packs and args.facts else None
+    if args.packs and args.diffs and args.base and not (args.files or args.all):   # phase 4: PR-diff packs
+        base_rev = sh("git", "merge-base", args.base, args.head).strip()
+        for c in C.diff_chunks(base_rev, targets):
+            path = c["file"]
+            touched = targets.get(path) or set()
+            if set(c["nums"]) & touched:
+                c["touched"] = touched
+                todo.append((path, c))
     for path, touched in sorted(targets.items()):
         if C.kind_of(path) is None or not os.path.exists(path):
             continue
-        for c in C.file_chunks(path, open(path, encoding="utf-8").read().split("\n")):
+        lines = open(path, encoding="utf-8").read().split("\n")
+        for c in C.file_chunks(path, lines):
             if touched is None or set(range(c["start"], c["start"] + len(c["lines"]))) & touched:
+                todo.append((path, c))
+        for c in (C.pack_chunks(path, lines, res) if res else []):   # round 10: test judgement rules (context packs)
+            if touched is None or set(c["nums"]) & touched:
+                c["touched"] = touched
+                todo.append((path, c))
+        for c in C.fact_chunks(path, lines, fx):                     # phase 3: fact packs
+            if touched is None or set(c["nums"]) & touched:
+                c["touched"] = touched
                 todo.append((path, c))
     if len(todo) > args.max_chunks:
         print(f"::warning::{len(todo)} chunks, reviewing only the first {args.max_chunks} (max-chunks)")
@@ -87,41 +154,83 @@ def prompt_of(kind, user):
             f"<|im_start|>assistant\n<think></think>")
 
 
-def ask(args, prompt):
+def confidence_of(logprobs):
+    """The probability of the token that opens the first finding (the `{` after `"findings": [`; a token may also carry
+    the `[`, as in training/confidence.py), or None."""
+    text, opened = "", False
+    for t in logprobs or []:
+        tok = t.get("token", "")
+        m = re.search(r'"findings"\s*:\s*\[(.*)$', text + tok, re.S)
+        if m and (opened or m.group(1).strip()):
+            rest = m.group(1) if not opened else tok
+            if rest.strip():
+                return math.exp(t["logprob"]) if rest.lstrip().startswith("{") else None
+        opened = opened or bool(m)
+        text += tok
+    return None
+
+
+def ask(args, prompt, logprobs=False):
+    """The model's answer text (and, with logprobs, the confidence of its first finding), or None."""
     body = {"model": args.model, "prompt": prompt, "raw": True, "stream": False, "format": SCHEMA,
-            "options": {"temperature": 0, "num_ctx": 4096, "num_predict": 400}}
+            "options": {"temperature": 0, "num_ctx": 4096, "num_predict": 400}}   # packs: <= 2,048 tokens
+    if logprobs:
+        body["logprobs"] = True
     req = urllib.request.Request(args.url, json.dumps(body).encode(), {"Content-Type": "application/json"})
     for attempt in range(3):
         try:
-            return json.load(urllib.request.urlopen(req, timeout=600))["response"]
+            got = json.load(urllib.request.urlopen(req, timeout=600))
+            return (got["response"], confidence_of(got.get("logprobs"))) if logprobs else got["response"]
         except Exception as e:  # server busy / restarting: try again, then give up on this chunk
             if attempt == 2:
                 print(f"::warning::model call failed: {e}", file=sys.stderr)
-                return None
+                return (None, None) if logprobs else None
             time.sleep(5)
 
 
 def review(args, todo):
-    findings, failed, t0 = [], 0, time.time()
+    findings, failed, off_kind, switched, t0 = [], 0, 0, 0, time.time()
     for n, (path, c) in enumerate(todo, 1):
         t = time.time()
-        raw = ask(args, prompt_of(c["kind"], C.render(c, f"{args.repo_name}/{path}")))
+        pack = c["kind"] in PACK_KINDS
+        disp = f"{args.repo_name}/{path}"
+        user = C.render_fact(c, disp) if c["kind"] in FACT_KINDS + DIFF_KINDS else \
+            C.render_pack(c, disp, args.repo_name) if pack else C.render(c, disp)
+        gated = any(switch(c["kind"], r)[1] > 0 for r in KIND_RULES.get(c["kind"], ()))
+        raw, conf = ask(args, prompt_of(c["kind"], user), logprobs=True) if gated else (ask(args, prompt_of(c["kind"], user)), None)
         try:
             got = json.loads(raw)["findings"]
         except Exception:
             failed += 1
             continue
-        last = c["start"] + len(c["lines"]) - 1
+        shown = dict(zip(c["nums"], c["lines"])) if pack else \
+            {c["start"] + i: l for i, l in enumerate(c["lines"])}
         for f in got:
+            if f.get("rule") not in KIND_RULES.get(c["kind"], ()):
+                off_kind += 1
+                continue   # a rule this kind of input was never trained on (e.g. R4 in a testsuite pack)
             line, msg = f.get("line"), MESSAGES.get(f"{c['kind']}/{f.get('rule')}")
-            if not isinstance(line, int) or not c["start"] <= line <= last or msg is None:
+            if not isinstance(line, int) or line not in shown or msg is None:
                 continue   # a line outside the chunk or an unknown rule is noise
+            if c["kind"] == "testcov" and c.get("touched") is not None and line not in c["touched"]:
+                continue   # R10 is about NEW methods: only methods whose declaration the PR changed
+            mode, threshold = switch(c["kind"], f["rule"])
+            if mode == "off" or (threshold > 0 and (conf is None or conf < threshold)):
+                switched += 1
+                continue   # rules.json: switched off, or the model was less sure than the rule's threshold
             sugg = (f.get("suggestion") or "").rstrip()
-            if sugg.strip() == c["lines"][line - c["start"]].strip():
+            if sugg.strip() == shown[line].strip():
                 sugg = ""  # a "suggestion" that repeats the line suggests nothing
+            if (RULES.get(f"{skill_of(c['kind'], f['rule'])}/{f['rule']}") or {}).get("suggestion") is False:
+                sugg = ""  # rules.json: this rule's fixes need knowledge the model can't see -> message only
             findings.append({"file": path, "line": line, "rule": f["rule"], "kind": c["kind"],
-                             "message": msg["message"], "url": msg["url"], "suggestion": sugg})
-        print(f"  [{n}/{len(todo)}] {path}:{c['start']} {c['kind']}  {len(got)} finding(s)  {time.time() - t:.1f}s", flush=True)
+                             "message": msg["message"], "url": msg["url"], "suggestion": sugg,
+                             "advisory": mode == "advisory"})
+        print(f"  [{n}/{len(todo)}] {path}:{c.get('start', (c.get('nums') or ['?'])[0])} {c['kind']}  {len(got)} finding(s)  {time.time() - t:.1f}s", flush=True)
+    if off_kind:
+        print(f"  dropped {off_kind} finding(s) with a rule outside the input kind's trained rules", flush=True)
+    if switched:
+        print(f"  dropped {switched} finding(s): rule switched off or below its confidence threshold (rules.json)", flush=True)
     return {"chunks": len(todo), "failed": failed, "secs": round(time.time() - t0), "findings": findings}
 
 
@@ -174,7 +283,7 @@ def pr_lines(repo, pr):
 
 
 def comment_body(f):
-    body = f"**[{f['rule']}]({f['url']})** {f['message']}"
+    body = f"**[{f['rule']}]({f['url']})** " + ("(advisory) " if f.get("advisory") else "") + f["message"]
     if f["suggestion"].strip():
         body += f"\n`{f['suggestion'].strip()}`"
     return body + "\n" + MARK
@@ -220,8 +329,11 @@ def esc(s):  # GitHub annotation escaping
 
 def warnings(findings):
     for f in findings:   # plain-text warnings (GitHub shows at most 10 per step; the summary has them all)
-        skill = "wdk-review-jsdocs" if f["kind"] == "jsdoc" else "wdk-review-tests"
-        text = f["message"] + (f"\nSuggestion: {f['suggestion'].strip()}" if f["suggestion"].strip() else "")
+        url = (MESSAGES.get(f"{f['kind']}/{f['rule']}") or {}).get("url", "")
+        m = re.search(r"/skills/reviews/([\w-]+)/", url)   # E6 is a jsdoc-kind rule of wdk-review-errors
+        skill = m.group(1) if m else f"wdk-review-{skill_of(f['kind'], f['rule'])}"
+        text = ("(advisory) " if f.get("advisory") else "") + f["message"] + \
+            (f"\nSuggestion: {f['suggestion'].strip()}" if f["suggestion"].strip() else "")
         print(f"::warning file={f['file']},line={f['line']},title={skill} {f['rule']}::{esc(text)}")
 
 
@@ -241,20 +353,21 @@ def report(args, result):
         warnings(findings)
 
     runners = f" on {result['runners']} runners" if result.get("runners", 1) > 1 else ""
+    blocking = [f for f in findings if not f.get("advisory")]
     lines = [f"## WDK review ({args.model})", "",
              f"{result['chunks']} chunk(s) reviewed{runners} in {result['secs'] // 60}m{result['secs'] % 60:02d}s, "
-             f"**{len(findings)} finding(s)**" + (f", {result['failed']} chunk(s) without a valid answer"
-                                                  if result["failed"] else ""), ""]
+             f"**{len(findings)} finding(s)**" + (f" ({len(findings) - len(blocking)} advisory)" if len(blocking) < len(findings) else "")
+             + (f", {result['failed']} chunk(s) without a valid answer" if result["failed"] else ""), ""]
     if findings:
         bar = "\\|"   # (no backslash inside f-string braces: older Pythons reject it)
         lines += ["| File | Line | Rule | Message |", "|---|---|---|---|"]
-        lines += [f"| `{f['file']}` | {f['line']} | [{f['rule']}]({f['url']}) | {f['message'].replace('|', bar)} |"
-                  for f in findings]
+        lines += [f"| `{f['file']}` | {f['line']} | [{f['rule']}]({f['url']}) | "
+                  f"{'(advisory) ' if f.get('advisory') else ''}{f['message'].replace('|', bar)} |" for f in findings]
     summary = "\n".join(lines)
     print("\n" + summary)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         open(os.environ["GITHUB_STEP_SUMMARY"], "a").write(summary[:1_000_000] + "\n")   # GitHub's 1 MB limit
-    sys.exit(1 if findings and args.fail_on_findings else 0)
+    sys.exit(1 if blocking and args.fail_on_findings else 0)   # advisory findings never fail the check
 
 
 def post_from_file(path):
@@ -274,9 +387,12 @@ def post_from_file(path):
         msg = MESSAGES.get(f"{kind}/{rule}")
         if msg is None or not isinstance(line, int) or line not in shown.get(path, ()):
             continue
+        mode, _ = switch(kind, rule)   # our own rules.json decides, never the (possibly tampered) results file
+        if mode == "off":
+            continue
         sugg = re.sub(r"[`\r\n]", "", str(f.get("suggestion") or ""))[:200]
         ok.append({"file": path, "line": line, "rule": rule, "kind": kind, "message": msg["message"],
-                   "url": msg["url"], "suggestion": sugg})
+                   "url": msg["url"], "suggestion": sugg, "advisory": mode == "advisory"})
     print(f"{len(ok)} of {len(data['findings'])} finding(s) passed the checks")
     post_review(repo, pr, run_head, ok[:500])
 
@@ -300,8 +416,21 @@ def main():
     p.add_argument("--model", default=os.environ.get("WDK_REVIEW_MODEL", "wdk-review"))
     p.add_argument("--url", default=os.environ.get("OLLAMA_URL", "http://localhost:11434/api/generate"))
     p.add_argument("--max-chunks", type=int, default=3000, help="safety limit")
+    p.add_argument("--no-packs", dest="packs", action="store_false",
+                   help="skip the context packs (testsuite/testcov: tests R3/R6/R8/R10/R11; method: jsdoc R16/R19/R27/"
+                        "R31/R33, errors E7/E8); ship testsuite/testcov only with a data-v11+ model, method packs and "
+                        "testsuite R6 only with a data-v13 model")
+    p.add_argument("--no-facts", dest="facts", action="store_false",
+                   help="skip the phase-3 fact packs (contract: jsdoc R8, errors E1/E2/E4; imports: R10/R24; dtspair: R23; "
+                        "exports: TD3/TD4/TD5/TD6; typesindex: TD2; dtsfile: TD6; mocks: tests R9). Ship them only with a "
+                        "data-v14 model; run `npm ci` first (the facts read node_modules), set WDK_REVIEW_SIBLINGS for "
+                        "WDK packages missing there")
+    p.add_argument("--no-diffs", dest="diffs", action="store_false",
+                   help="skip the phase-4 PR-diff packs (dtsdiff: dts TD1; deprecdiff: jsdoc R35; throwdiff: errors E5); "
+                        "only with --base; ship them only with a data-v15 model")
     p.add_argument("--out", default="wdk-review-findings.json")
-    p.add_argument("--fail-on-findings", action="store_true")
+    p.add_argument("--fail-on-findings", action="store_true", help="exit 1 on findings of rules that are \"on\" in rules.json "
+                   "(advisory findings never fail)")
     p.add_argument("--pr", type=int, help="pull request number: post findings as review comments (needs GITHUB_TOKEN)")
     p.add_argument("--plan", action="store_true", help="only count the chunks and choose the number of runners")
     p.add_argument("--chunks-per-runner", type=int, default=50)

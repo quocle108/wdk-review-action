@@ -28,13 +28,16 @@ inputs:
     default: "16"
   model-release:
     description: Release (tag) of the model repo that holds the GGUF parts; also the cache key.
-    default: model-v6
+    default: model-v12
   model-repo:
     description: Repo whose release holds the model.
     default: quocle108/wdk-review-action
   ollama-version:
     description: Ollama version to install.
     default: 0.40.19
+  install-deps:
+    description: Run `npm ci --ignore-scripts` so cross-file rules can read parent classes, exports and SDK types.
+    default: "true"
   github-token:
     description: Token to download the model and post review comments (needs pull-requests write).
     default: ${{ github.token }}
@@ -82,6 +85,16 @@ runs:
         mkdir -p ~/wdk-model && cd ~/wdk-model
         gh release download "${{ inputs.model-release }}" --repo "${{ inputs.model-repo }}" --pattern 'wdk-review.gguf.part-*'
         cat wdk-review.gguf.part-* > wdk-review.gguf && rm wdk-review.gguf.part-*
+
+    - name: Install the repo's dependencies (facts for cross-file rules)
+      if: (inputs.step == 'all' || inputs.step == 'plan' || inputs.step == 'review') && inputs.install-deps == 'true'
+      shell: bash
+      run: |
+        # node_modules lets the fact script read parent classes, exports and SDK types. --ignore-scripts: the PR's
+        # code is never executed (also safe for PRs from forks). Without it, cross-file rules stay silent.
+        if [ -f package-lock.json ]; then
+          npm ci --ignore-scripts --no-audit --no-fund > /tmp/npm-ci.log 2>&1 || echo "::warning::npm ci failed: cross-file rules are skipped"
+        fi
 
     - name: Install Ollama and load the model
       if: inputs.step == 'all' || inputs.step == 'review'

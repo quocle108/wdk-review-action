@@ -1,7 +1,8 @@
 """Rule engine: for every trained rule, how to DETECT it in a chunk and how to PLANT it (make a broken copy).
 
 Source of truth: skills/wdk-review-jsdocs.SKILL.md and skills/wdk-review-tests.SKILL.md (the NEW skills) plus
-verify/DECISIONS.md. One section per rule, in rule order, so each rule can be reviewed on its own.
+verify/DECISIONS.md; since round 9 also skills/wdk-review-errors.SKILL.md (E6, kind "jsdoc") and
+skills/wdk-review-dts.SKILL.md (TD7, TD8, kind "dts"). One section per rule, in rule order, so each rule can be reviewed on its own.
   detect(lines)        -> [(index, suggestion)]          violations already present in the chunk
   plant(lines, ctx)    -> (new_lines, index, suggestion) a realistic broken copy, or None if it doesn't apply
   index      = 0-based line in the chunk (the dataset shows 1-based file line numbers)
@@ -482,13 +483,33 @@ def _throws_text(ls, i):
     return (ls[i].strip()[2:] + " " + cont(ls, i)).strip()
 
 
+# Lists of conditions the two-item R17_MERGED pattern misses (round 8). Kept narrow on purpose:
+#   chained "if" clauses:    'If A, if B, or if C.'  /  'If A and is not, if B, ...'
+#   a list of 3+ predicates: 'If the path is absolute, not a valid BIP-32 path or not fully hardened.'
+#     only when the first item is a whole clause (has its own verb), so a list of SUBJECTS sharing one predicate
+#     ('If the target chain, token, amount or recipient is not valid.', decision 8's 'id, script, or value') and
+#     a list of quoted values ('"FAST", "MEDIUM" or "SLOW"') are not flagged.
+R17_ITEM = r"[^,():;\"'`]+"
+R17_AUX = r"\b(?:is|are|was|were|has|have|had|isn't|aren't|hasn't|haven't|does|do|did|doesn't|don't|can|cannot|can't|must)\b"
+R17_HEAD = r"^\s*\* @throws \{(?!" + REASON_ERRORS + r"\})\w+\} If "
+R17_IF_CHAIN = R17_HEAD + R17_ITEM + r"(?:, " + R17_ITEM + r")*, (?:or )?if " + R17_ITEM + r"(?:, (?:or )?(?:if )?" + R17_ITEM + r")*\.?\s*$"
+R17_LIST = R17_HEAD + r"(" + R17_ITEM + r"), (?!(?:or|and|which|whose|e\.g|such|as|because|when|unless)\b)" + R17_ITEM \
+    + r"(?:, (?!(?:or|and)\b)" + R17_ITEM + r")*,? or " + R17_ITEM + r"\.?\s*$"
+
+
+def _r17_list(t):
+    m = re.match(R17_LIST, "  * " + t)
+    return bool(m) and bool(re.search(R17_AUX, m.group(1)))
+
+
 def j_r17_detect(ls):
     out = []
     for i, l in enumerate(ls):
         if not re.match(r"^\s*\* @throws\b", l):
             continue
         t = _throws_text(ls, i)
-        if re.match(R17_MERGED, l) and not cont(ls, i) or t in R17_ALLOW or t.startswith(R17_ALLOW_PREFIX):
+        if re.match(R17_MERGED, l) and not cont(ls, i) or t in R17_ALLOW or t.startswith(R17_ALLOW_PREFIX) \
+                or re.match(R17_IF_CHAIN, "  * " + t) or _r17_list(t):
             out.append((i, ""))
     return out
 
@@ -730,6 +751,10 @@ def tautology(desc, *names):
     allowed = set()
     for n in names:
         allowed |= {_stem(w) for w in _name_words(n)}
+        # adjacent name words written as one word: MoonPayProtocolConfig -> 'moonpay', 'moonpayprotocol' (round 8)
+        raw = re.findall(r"[a-z0-9]+", words(re.sub(r"[^A-Za-z0-9_.]+", " ", n)).replace(".", " "))
+        for k in (2, 3):
+            allowed |= {_stem("".join(raw[j:j + k])) for j in range(len(raw) - k + 1)}
     return not d or d <= allowed
 
 
@@ -983,6 +1008,66 @@ def j_r34_plant(ls, ctx):
     return choose(ls, forms, "r34")
 
 
+# ================================================================== errors (skills/wdk-review-errors.SKILL.md), kind "jsdoc"
+# Only E6 is decidable from one chunk: a chunk is a JSDoc block plus its declaration line, so the `throw` sites E7/E8
+# judge (method bodies) and the enclosing class's @interface/@abstract tag (E7) are never in it (status later).
+# ---- E6 never declare NotImplementedError or AssertionError in @throws
+SPECIAL_ERRORS = r"(?:NotImplementedError|AssertionError)"
+E6_TAG = r"^\s*\* @throws\s*(?:\{[^{}]*\b" + SPECIAL_ERRORS + r"\b[^{}]*\}|" + SPECIAL_ERRORS + r"\b)"
+E6_NIE_TEXTS = ("If the method is not implemented.", "If the sub-class does not override this method.",
+                "If the method is not implemented by the sub-class.", "If a sub-class doesn't implement it.",
+                "Always, since sub-classes must override this method.", "If the wallet does not implement this method.",
+                "If the implementation doesn't provide this method.", "If called on the base class.")
+E6_AE_TEXTS = ("If the account's address is not set.", "If an internal invariant is violated.",
+               "If the internal state is inconsistent.", "If the provider reports an unexpected chain id.",
+               "If the cached nonce is out of sync with the node.", "If the derived address doesn't match the expected one.",
+               "If the signer's key pair is missing.", "If the computed fee is negative.",
+               "If the decoded payload has an unexpected length.", "If the account was built without an address.")
+GETTER_DECL = r"^\s+(?:static\s+)?get\s+#?\w+\s*\("
+
+
+def j_e6_detect(ls):
+    return [(i, "") for i, l in enumerate(ls) if re.match(E6_TAG, l)]
+
+
+def _e6_insert_at(ls):
+    """Where a new @throws line goes: after the last @throws, else after @returns, else after the last @param."""
+    end = block_end(ls)
+    for name in ("throws", "returns", "param"):
+        idx = [i for i, l in enumerate(ls[:end]) if re.match(TAGP + name + r"\b", l)]
+        if idx:
+            return cont_end(ls, idx[-1])
+    return None
+
+
+def j_e6_plant(ls, ctx):
+    if not ls or ls[0].strip() != "/**" or re.search(r"@(?:typedef|callback|inheritdoc|private)\b", text(ls)):
+        return None
+    end = block_end(ls)
+    if end is None:
+        return None
+    decl = declaration(ls)
+    member = _is_method(decl) and not decl.strip().startswith("constructor") or bool(re.match(GETTER_DECL, decl))
+    func = bool(re.match(r"^(?:export\s+)?(?:default\s+)?(?:async\s+)?function\b", decl))
+    if not (member or func):
+        return None
+    pre = indent(ls[0]) + " * "
+    forms = []
+    at = _e6_insert_at(ls)
+    if at is not None:
+        if member:                                          # the placeholder error declared on an interface/abstract method
+            forms.append((ls[:at] + [pre + "@throws {NotImplementedError} " + choose(ls, E6_NIE_TEXTS, "e6n")] + ls[at:], at, ""))
+        if not re.match(GETTER_DECL, decl):                 # an internal check declared as if it were part of the contract
+            forms.append((ls[:at] + [pre + "@throws {AssertionError} " + choose(ls, E6_AE_TEXTS, "e6a")] + ls[at:], at, ""))
+    hosts = [i for i, l in enumerate(ls) if re.match(r"^\s*\* @throws \{(?!" + REASON_ERRORS + r"\})\w+\} \S", l)
+             and not re.search(SPECIAL_ERRORS, l)]
+    if hosts:                                               # an existing condition declared with AssertionError instead
+        i = choose(ls, hosts, "e6r")
+        forms.append((replace(ls, i, re.sub(r"@throws \{\w+\}", "@throws {AssertionError}", ls[i], count=1)), i, ""))
+    forms = [f for f in forms if any(k == f[1] for k, _ in j_e6_detect(f[0]))]
+    return choose(ls, forms, "e6form")
+
+
 JSDOC = {"R1": (j_r1_detect, j_r1_plant), "R2": (j_r2_detect, j_r2_plant), "R3": (j_r3_detect, j_r3_plant),
          "R4": (j_r4_detect, j_r4_plant), "R5": (j_r5_detect, j_r5_plant), "R6": (j_r6_detect, j_r6_plant),
          "R7": (j_r7_detect, j_r7_plant), "R9": (j_r9_detect, j_r9_plant), "R11": (j_r11_detect, j_r11_plant),
@@ -990,7 +1075,7 @@ JSDOC = {"R1": (j_r1_detect, j_r1_plant), "R2": (j_r2_detect, j_r2_plant), "R3":
          "R18": (j_r18_detect, j_r18_plant), "R21": (j_r21_detect, j_r21_plant), "R22": (j_r22_detect, j_r22_plant),
          "R25": (j_r25_detect, j_r25_plant), "R26": (j_r26_detect, j_r26_plant), "R28": (j_r28_detect, j_r28_plant),
          "R29": (j_r29_detect, j_r29_plant), "R30": (j_r30_detect, j_r30_plant), "R32": (j_r32_detect, j_r32_plant),
-         "R34": (j_r34_detect, j_r34_plant)}
+         "R34": (j_r34_detect, j_r34_plant), "E6": (j_e6_detect, j_e6_plant)}
 
 
 def j_detect(rule, ls):
@@ -1008,6 +1093,8 @@ def jsdoc_undecidable(ls):
         return "R25: inline literal is the @typedef body"
     if r17_borderline(ls):
         return "R17: borderline merged @throws"
+    if re.search(r"\bthrow new " + SPECIAL_ERRORS + r"\b", t):
+        return "E7/E8: a throw site needs the enclosing class (E7) or the invariant (E8)"
     return None
 
 
@@ -1396,7 +1483,104 @@ def tests_undecidable(ls):
     return None
 
 
-ENGINE = {"jsdoc": JSDOC, "tests": TESTS}
+# ================================================================== .d.ts (skills/wdk-review-dts.SKILL.md), kind "dts"
+# A dts chunk is one top-level `class` / `interface` declaration of a `types/**/*.d.ts` file with the JSDoc block right
+# above it. WDK .d.ts files keep the JSDoc of the JS source (tsc copies it; TD1 keeps it in step by hand), so the
+# block's own @interface / @abstract tag says what the JS class is. A block without either tag is a concrete class,
+# except an `I`-named class: its .d.ts block may have lost the tag, and only the JS source can tell (left out).
+DTS_DECL = r"^(export\s+)?(default\s+)?(declare\s+)?(abstract\s+)?(class|interface)\s+(\w+)"
+
+
+def dts_tags(ls):
+    """The tags of the declaration's JSDoc block (one-line blocks included): {'interface', 'abstract', ...}."""
+    tags = set()
+    for l in ls[:-1]:
+        body = re.sub(r"^\s*/\*\*|\*/\s*$", "", l).strip()
+        body = re.sub(r"^\*\s?", "", body).strip()
+        if body.startswith("@"):
+            tags |= set(re.findall(r"(?:^|\s)@(\w+)", body))
+    return tags
+
+
+def _dts_decl(ls):
+    m = re.match(DTS_DECL, ls[-1]) if ls else None
+    return m
+
+
+def d_td7_detect(ls):
+    m = _dts_decl(ls)
+    if not m or "interface" not in dts_tags(ls) or m.group(5) != "class":
+        return []
+    l = ls[-1]
+    fix = "" if re.search(r"\bimplements\b", l) else re.sub(r"\b(?:declare\s+)?(?:abstract\s+)?class\b", "interface", l, count=1)
+    return [(len(ls) - 1, fix)]
+
+
+def d_td7_plant(ls, ctx):
+    m = _dts_decl(ls)
+    if not m or "interface" not in dts_tags(ls) or m.group(5) != "interface" or m.group(3):
+        return None
+    l, i = ls[-1], len(ls) - 1
+    forms = []
+    ext = re.search(r"\bextends\s+(.+?)\s*\{\s*$", l)
+    parts = [p.strip() for p in re.split(r",(?![^<]*>)", ext.group(1))] if ext else []
+    head = l[:ext.start()].rstrip() if ext else re.sub(r"\s*\{\s*$", "", l)
+    if len(parts) <= 1:                                     # what tsc emits for a JS `@interface` class
+        forms.append(re.sub(r"\binterface\b", "class", l, count=1))
+        if not m.group(2):
+            forms.append(re.sub(r"\binterface\b", "abstract class", l, count=1))
+    else:                                                   # a class can extend one parent only
+        h = re.sub(r"\binterface\b", "class", head, count=1)
+        forms.append(f"{h} extends {parts[0]} implements {', '.join(parts[1:])} {{")
+        forms.append(f"{h} implements {', '.join(parts)} {{")
+    forms = [(replace(ls, i, f), i, l) for f in forms if f != l]
+    forms = [f for f in forms if any(k == f[1] for k, _ in d_td7_detect(f[0]))]
+    return choose(ls, forms, "td7")
+
+
+def d_td8_detect(ls):
+    m = _dts_decl(ls)
+    tags = dts_tags(ls)
+    if not m or "abstract" not in tags or "interface" in tags or (m.group(5) == "class" and m.group(4)):
+        return []
+    l = ls[-1]
+    fix = re.sub(r"\bclass\b", "abstract class", l, count=1) if m.group(5) == "class" else ""
+    return [(len(ls) - 1, fix)]
+
+
+def d_td8_plant(ls, ctx):
+    m = _dts_decl(ls)
+    tags = dts_tags(ls)
+    if not m or "abstract" not in tags or "interface" in tags or m.group(5) != "class" or not m.group(4):
+        return None
+    l, i = ls[-1], len(ls) - 1
+    new = re.sub(r"\babstract\s+class\b", "class", l, count=1)
+    r = (replace(ls, i, new), i, l)
+    return r if any(k == i for k, _ in d_td8_detect(r[0])) else None
+
+
+DTS = {"TD7": (d_td7_detect, d_td7_plant), "TD8": (d_td8_detect, d_td8_plant)}
+
+
+def dts_undecidable(ls):
+    """The right label needs the JS source: leave the chunk out."""
+    m = _dts_decl(ls)
+    if not m or len(ls) < 2 or not ls[-2].strip().endswith("*/"):
+        return "TD7/TD8: no declaration with a JSDoc block"
+    tags = dts_tags(ls)
+    if "interface" in tags and "abstract" in tags:
+        return "TD7/TD8: both @interface and @abstract"
+    if not tags & {"interface", "abstract"} and m.group(5) == "class" and re.match(r"^I[A-Z]", m.group(6)):
+        return "TD7: I-named class without @interface in its .d.ts block (the JS source decides)"
+    return None
+
+
+ENGINE = {"jsdoc": JSDOC, "tests": TESTS, "dts": DTS}
+
+
+def rule_num(rule):
+    """Sort key of a rule id: R12 -> 12, E6 -> 6, TD7 -> 7."""
+    return int(re.sub(r"\D", "", rule))
 
 
 def detect(kind, ls):
@@ -1407,8 +1591,1568 @@ def detect(kind, ls):
             if (rule, i) not in seen:
                 seen.add((rule, i))
                 out.append((rule, i, s))
-    return sorted(out, key=lambda f: (f[1], int(f[0][1:])))
+    return sorted(out, key=lambda f: (f[1], rule_num(f[0])))
 
 
 def undecidable(kind, ls):
-    return tests_undecidable(ls) if kind == "tests" else jsdoc_undecidable(ls)
+    return tests_undecidable(ls) if kind == "tests" else dts_undecidable(ls) if kind == "dts" else jsdoc_undecidable(ls)
+
+
+# ================================================================== context packs (round 10): test JUDGEMENT rules
+# The judgement rules of wdk-review-tests need more than one `test(...)`: R3 (one unit / no redundancy), R6 (all returned
+# fields), R8 (hooks hold only shared setup) and R11 (optional params and @throws covered) are judged on a
+# "testsuite" pack: one method-level `describe` (the innermost describe that holds tests), the opening lines, hooks and
+# one-line declarations of its ancestor describes, and, as unnumbered context, the JSDoc of the method under test (found
+# through the nearest ancestor describe named after a class of the repo) plus the typedef of its return type.
+# R10 (new public methods have tests) is judged on a "testcov" pack: the public method declarations of one source class
+# (numbered, from the source file) and the describe titles of its test file as context.
+# Packs are cut from whole files, so a plant edits the FILE and the pack is cut again (line numbers stay true).
+# R9 (only mock external dependencies) is not trained: see training/TESTRULES_V11.md.
+PACK_MAX_CHARS = 5500          # longer packs are left out (training) / not reviewed (CI); <= ~1,900 Granite tokens
+BLOCK_OPEN = re.compile(r"^(\s*)(describe|test|it|beforeEach|beforeAll|afterEach|afterAll)"
+                        r"((?:\.each|\.only|\.skip|\.concurrent)(?:\(.*?\))?)?\s*\(")
+HOOKS = ("beforeEach", "beforeAll", "afterEach", "afterAll")
+
+
+def suite_blocks(lines):
+    """Every describe/test/hook block of a test file: {type, start, end, indent, title, children, parent} (0-based lines).
+    A block closes at the first `})` (or `}, <timeout>)`) with the opening line's indentation."""
+    out = []
+    for i, l in enumerate(lines):
+        m = BLOCK_OPEN.match(l)
+        if not m:
+            continue
+        ind, end = m.group(1), None
+        for j in range(i + 1, len(lines)):
+            if re.match(re.escape(ind) + r"\}(?:\)|,\s*\d)", lines[j]):
+                end = j
+                break
+            if lines[j].strip() and len(indent(lines[j])) < len(ind):
+                break
+        if end is None:
+            continue
+        t = re.search(r"""\(\s*(['"`])((?:\\.|(?!\1).)*)\1""", l[m.end() - 1:])
+        out.append({"type": m.group(2), "start": i, "end": end, "indent": len(ind), "each": bool(m.group(3) and "each" in m.group(3)),
+                    "title": t.group(2) if t else None, "children": [], "parent": None})
+    stack = []
+    for b in out:
+        while stack and not stack[-1]["start"] < b["start"] <= stack[-1]["end"]:
+            stack.pop()
+        if stack:
+            b["parent"] = stack[-1]
+            stack[-1]["children"].append(b)
+        if b["type"] == "describe":
+            stack.append(b)
+    return out
+
+
+def _is_test(b):
+    return b["type"] in ("test", "it")
+
+
+def method_describes(blocks):
+    """The describes that hold tests directly (one pack each)."""
+    return [b for b in blocks if b["type"] == "describe" and any(_is_test(c) for c in b["children"])]
+
+
+def ancestors(b):
+    out, p = [], b["parent"]
+    while p:
+        out.insert(0, p)
+        p = p["parent"]
+    return out
+
+
+def _tests_in(d):
+    out = []
+    for c in d["children"]:
+        out += [c] if _is_test(c) else _tests_in(c) if c["type"] == "describe" else []
+    return out
+
+
+# ---- source side: the class, the method's JSDoc, the return type's typedef
+class Resolver:
+    """Finds source files for packs. `root` = the repo checkout; `fallback` = a folder with sibling WDK repos (training:
+    /Users/dev/TetherProjects) used when node_modules lacks a package. CI passes fallback=None (or a checkout)."""
+
+    def __init__(self, root, fallback=None):
+        import glob as _g, os as _o
+        self.root, self.fallback, self._g, self._o, self._cache = root, fallback, _g, _o, {}
+
+    def _files(self, base):
+        if base not in self._cache:
+            fs = sorted(self._g.glob(self._o.path.join(base, "src", "**", "*.js"), recursive=True))
+            self._cache[base] = [(self._o.path.relpath(f, base), open(f, encoding="utf-8").read().split("\n")) for f in fs]
+        return self._cache[base]
+
+    def src(self):
+        return self._files(self.root)
+
+    def pkg(self, name):
+        nm = self._o.path.join(self.root, "node_modules", name)
+        if self._o.path.isdir(self._o.path.join(nm, "src")):
+            return self._files(nm)
+        if self.fallback:
+            sib = self._o.path.join(self.fallback, name.split("/")[-1])
+            if self._o.path.isdir(self._o.path.join(sib, "src")):
+                return self._files(sib)
+        return []
+
+    def tests(self):
+        """{rel: lines} of the repo's unit test files (test*/**/*.test.js, no integration/testnet)."""
+        if "__tests" not in self._cache:
+            fs = sorted(self._g.glob(self._o.path.join(self.root, "test*", "**", "*.test.js"), recursive=True))
+            self._cache["__tests"] = {self._o.path.relpath(f, self.root): open(f, encoding="utf-8").read().split("\n") for f in fs
+                                      if "/integration/" not in f and "/testnet/" not in f and not f.endswith(".integration.test.js")}
+        return self._cache["__tests"]
+
+    def mentioned(self, name):
+        """Some unit test of the repo calls `.name(`."""
+        return any(re.search(r"\." + re.escape(name) + r"\s*\(", "\n".join(ls)) for ls in self.tests().values())
+
+    def find_class(self, name):
+        if not name or not re.match(r"^[A-Z]\w*$", name):
+            return None
+        for rel, ls in self.src():
+            for i, l in enumerate(ls):
+                if re.match(r"^(?:export\s+)?(?:default\s+)?class\s+" + name + r"\b", l):
+                    return rel, ls, i
+        return None
+
+
+def class_end(ls, i):
+    for j in range(i + 1, len(ls)):
+        if ls[j].startswith("}"):
+            return j
+    return len(ls) - 1
+
+
+def method_decl(ls, ci, name):
+    """Line index of `name (...) {` (method, static or async; not a getter) inside the class that starts at line ci."""
+    for j in range(ci + 1, class_end(ls, ci)):
+        if re.match(r"^  (?:static\s+)?(?:async\s+)?\*?" + re.escape(name) + r"\s*\(", ls[j]):
+            return j
+    return None
+
+
+def jsdoc_above(ls, j):
+    """The JSDoc block that ends right above line j, plus line j (dedented), or [ls[j]] if there is none."""
+    k = j - 1
+    if k < 0 or not ls[k].strip().endswith("*/"):
+        return [ls[j].strip()]
+    while k >= 0 and not ls[k].strip().startswith("/**"):
+        k -= 1
+    return [l[2:] if l.startswith("  ") else l for l in ls[k:j + 1]]
+
+
+def _typedef_block(ls, name):
+    """`@typedef {Object} name` block of a file: (lines with only the typedef/property tags, props) or None."""
+    for i, l in enumerate(ls):
+        if re.search(r"@typedef\s*\{Object\}\s*" + re.escape(name) + r"\s*$", l):
+            props, out = [], ["/**", " * @typedef {Object} " + name]
+            for m in ls[i + 1:]:
+                if m.strip().endswith("*/"):
+                    break
+                p = re.match(r"^\s*\* @property\s*" + TYPE_EXPR + r"\s*(\[)?(\w+)", m)
+                if p:
+                    props.append((p.group(2), bool(p.group(1))))
+                    out.append(" " + m.strip())
+            return out + [" */"], props
+    return None
+
+
+def resolve_typedef(res, rel, ls, name, depth=0):
+    if depth > 2:
+        return None
+    r = _typedef_block(ls, name)
+    if r:
+        return r
+    for l in ls:
+        m = re.search(r"@typedef\s*\{import\(['\"]([^'\"]+)['\"]\)\.(\w+)\}\s*" + re.escape(name) + r"\b", l)
+        if not m:
+            continue
+        mod, real = m.group(1), m.group(2)
+        if mod.startswith("."):
+            target = res._o.path.normpath(res._o.path.join(res._o.path.dirname(rel), mod))
+            files = [(f, x) for f, x in res.src() if f == target]
+        else:
+            files = res.pkg(mod)
+        for f, x in files:
+            got = resolve_typedef(res, f, x, real, depth + 1)
+            if got:
+                return got
+    return None
+
+
+def return_shape(res, rel, ls, jsdoc):
+    """For `@returns {Promise<X>}` / `{X}` / `Omit<X, 'a'>` / `Pick<X, 'a' | 'b'>` with X an object typedef:
+    (typedef lines, required field names). None otherwise."""
+    t = next((re.search(r"@returns\s*(" + TYPE_EXPR + ")", l) for l in jsdoc if "@returns" in l), None)
+    if not t:
+        return None
+    typ = t.group(1)[1:-1].strip()
+    m = re.match(r"^Promise<(.*)>$", typ)
+    typ = m.group(1).strip() if m else typ
+    lines, req = [], []
+    for part in [x.strip() for x in typ.split("&")]:      # `A & B`: the fields of both typedefs
+        omit, pick = set(), None
+        m = re.match(r"^(Omit|Pick)<(\w+),\s*((?:'\w+'\s*\|?\s*)+)>$", part)
+        if m:
+            keys = set(re.findall(r"'(\w+)'", m.group(3)))
+            part = m.group(2)
+            omit, pick = (keys, None) if m.group(1) == "Omit" else (set(), keys)
+        if not re.match(r"^[A-Z]\w*$", part):
+            return None
+        r = resolve_typedef(res, rel, ls, part)
+        if not r:
+            return None
+        lines += r[0]
+        req += [p for p, opt in r[1] if not opt and p not in omit and (pick is None or p in pick) and p not in req]
+    return lines, req
+
+
+def method_context(res, d):
+    """Source context of a method describe: (src_rel, jsdoc lines, typedef lines, required fields) or None."""
+    name = re.sub(r"^static\s+|\(\)$", "", (d["title"] or "").strip())
+    if not re.match(r"^\w+$", name) or name == "constructor":
+        return None
+    for a in reversed(ancestors(d)):
+        found = res.find_class((a["title"] or "").strip())
+        if not found:
+            continue
+        rel, ls, ci = found
+        j = method_decl(ls, ci, name)
+        if j is None:
+            return None
+        doc = jsdoc_above(ls, j)
+        if "@returns" not in "\n".join(doc) and "@throws" not in "\n".join(doc) and "@param" not in "\n".join(doc):
+            return None
+        shape = return_shape(res, rel, ls, doc)
+        return {"src": rel, "doc": doc, "typedef": shape[0] if shape else [], "fields": shape[1] if shape else None,
+                "name": name}
+    return None
+
+
+# ---- the testsuite pack
+def suite_pack(path, lines, d, res):
+    """Numbered test lines (ancestor openings + their hooks and one-line declarations + the whole describe) and the
+    source context. Returns None if the pack is too long."""
+    keep = set()
+    for a in ancestors(d):
+        keep.add(a["start"])
+        body = None
+        for c in a["children"]:
+            if c["type"] in HOOKS:
+                keep |= set(range(c["start"], c["end"] + 1))
+        for k in range(a["start"] + 1, a["end"]):
+            l = lines[k]
+            if body is None and l.strip():
+                body = indent(l)
+            if body is not None and l.startswith(body) and not l.startswith(body + " ") \
+                    and re.match(r"^\s*(?:let|const|var)\s+[\w{}\[\], ]+(?:=.*[^{(\[,]\s*)?$", l) \
+                    and not any(c["start"] <= k <= c["end"] for c in a["children"]):
+                keep.add(k)
+    keep |= set(range(d["start"], d["end"] + 1))
+    ctx = method_context(res, d) if res else None
+    extra = []
+    if ctx:                                                  # the method's tests in other describes (R11 coverage)
+        for b in suite_blocks(lines):
+            if _is_test(b) and not d["start"] <= b["start"] <= d["end"] \
+                    and re.search(r"\." + re.escape(ctx["name"]) + r"\s*\(", "\n".join(lines[b["start"]:b["end"] + 1])):
+                extra.append(b)
+                keep |= set(range(b["start"], b["end"] + 1))
+                if b["parent"]:
+                    keep.add(b["parent"]["start"])
+    nums = sorted(keep)
+    pack = {"kind": "testsuite", "file": path, "start": nums[0] + 1, "nums": [n + 1 for n in nums],
+            "lines": [lines[n] for n in nums], "desc": d, "file_lines": lines, "ctx": ctx, "extra": extra}
+    if len(render_pack(pack, path)) > PACK_MAX_CHARS:
+        return None
+    return pack
+
+
+def suite_packs(path, lines, res):
+    out = []
+    for d in method_describes(suite_blocks(lines)):
+        p = suite_pack(path, lines, d, res)
+        if p:
+            out.append(p)
+    return out
+
+
+def render_pack(p, display_path, src_display=None):
+    """The user message of a pack: FILE/LINES, the unnumbered source context, then the numbered lines ('…' marks a gap)."""
+    head = [f"FILE: {display_path}", f"LINES: {p['nums'][0]}-{p['nums'][-1]}"]
+    ctx = p.get("ctx")
+    if p["kind"] == "testsuite" and ctx:
+        head.append(f"SOURCE: {src_display or ctx['src']}")
+        head += [f"     | {l}" for l in ctx["doc"] + ctx["typedef"]]
+        head.append("TEST:")
+    if p["kind"] == "testcov" and ctx:
+        head.append(f"TESTS: {src_display or ctx['test']}")
+        head += [f"     | {l}" for l in ctx["titles"]]
+        head.append("SOURCE:")
+    body, prev = [], None
+    for n, l in zip(p["nums"], p["lines"]):
+        if prev is not None and n != prev + 1:
+            body.append("   … |")
+        body.append(f"{n:>4} | {l}")
+        prev = n
+    return "\n".join(head + body)
+
+
+# ---- statements of a block body
+def body_statements(lines, b):
+    """[(first, last)] 0-based line ranges of the top-level statements of a block's body."""
+    out, body, k = [], None, b["start"] + 1
+    while k < b["end"]:
+        l = lines[k]
+        if not l.strip() or l.strip().startswith("//"):
+            k += 1
+            continue
+        if body is None:
+            body = indent(l)
+        j = k
+        while j + 1 < b["end"] and (not lines[j + 1].strip() and j + 2 < b["end"] and len(indent(lines[j + 2])) > len(body)
+                                    or lines[j + 1].strip() and (len(indent(lines[j + 1])) > len(body)
+                                                                 or re.match(r"^\s*[})\]]", lines[j + 1]) and len(indent(lines[j + 1])) == len(body)
+                                                                 or re.match(r"^\s*\.", lines[j + 1]))):
+            j += 1
+        out.append((k, j))
+        k = j + 1
+    return out
+
+
+def _stmt(lines, s):
+    return "\n".join(lines[s[0]:s[1] + 1])
+
+
+def _norm(t):
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def _is_expect(t):
+    return bool(re.match(r"^\s*(?:await\s+)?expect\b", t))
+
+
+def _declares(t, name):
+    return bool(re.search(r"\b(?:const|let|var)\s+(?:\{[^}]*\b" + name + r"\b[^}]*\}|" + name + r"\b)", t))
+
+
+# ---- R3 one unit per test, no redundant tests/assertions
+def _sut_calls(t, method):
+    """Objects the method under test is called on: `obj.method(`."""
+    return set(re.findall(r"\b([a-zA-Z_]\w*)\." + re.escape(method) + r"\s*\(", t))
+
+
+def r3_findings(p):
+    """[(file_line_0, suggestion)] and a list of undecidable reasons."""
+    ls, d = p["file_lines"], p["desc"]
+    out, why = [], []
+    tests = [c for c in d["children"] if _is_test(c)]
+    seen = {}
+    for t in tests:
+        body = _norm(_stmt(ls, (t["start"] + 1, t["end"] - 1)))
+        if body in seen and body:
+            out.append((t["start"], ""))                     # the same test twice (only the title differs)
+        seen.setdefault(body, t)
+        sts = body_statements(ls, t)
+        prev = {}
+        for n, s in enumerate(sts):
+            txt = _norm(_stmt(ls, s))
+            if _is_expect(txt) and "resolves" not in txt and "rejects" not in txt:
+                if txt in prev:
+                    between = sts[prev[txt] + 1:n]
+                    if all(_is_expect(_stmt(ls, b)) for b in between):
+                        out.append((s[0], ""))               # the same assertion again, nothing ran in between
+                    else:
+                        why.append("R3: repeated assertion after another step")
+                prev[txt] = n
+    method = re.sub(r"^static\s+|\(\)$", "", (d["title"] or "").strip())
+    if re.match(r"^\w+$", method):
+        for t in tests:
+            tt = _stmt(ls, (t["start"], t["end"]))
+            objs = _sut_calls(tt, method)
+            if not objs:
+                continue
+            for s in body_statements(ls, t):
+                st = _stmt(ls, s)
+                m = re.match(r"^\s*(?:const|let)\s+(\{[^}]*\}|\w+)\s*=\s*(?:await\s+)?(\w+)\.(\w+)\s*\((\)?)", st)
+                if not m or m.group(3) == method:
+                    continue
+                obj, other, noarg = m.group(2), m.group(3), bool(m.group(4))
+                names = re.findall(r"(?:\w+\s*:\s*)?(\w+)", m.group(1).strip("{}")) if m.group(1).startswith("{") else [m.group(1)]
+                rest = _stmt(ls, (s[1] + 1, t["end"]))
+                as_arg = [x for x in names if re.search(r"\." + re.escape(method) + r"\s*\((?:[^()]|\([^()]*\))*\b" + x + r"\b", rest)]
+                as_exp = [x for x in names if re.search(r"\)\s*\.(?:resolves\.|not\.)?to\w+\([^\n]*\b" + x + r"\b", rest)]
+                if as_arg and obj in objs:
+                    out.append((s[0], ""))                   # another SUT method's output is the input of the method under test
+                elif as_arg:
+                    why.append("R3: another object's output is the input of the method under test (is it the SUT?)")
+                elif as_exp and obj in objs and noarg and not re.search(r"\b" + obj + r"\." + other + r"\s*\(", rest):
+                    out.append((s[0], ""))                   # a SUT getter computes the expected value
+                elif as_exp:
+                    why.append("R3: a method's output compared with a later output (observation or a second unit?)")
+    return sorted(set(out)), why
+
+
+def _retitle(title, salt):
+    forms = [lambda s: re.sub(r"^should ", "should also ", s), lambda s: s + " (again)",
+             lambda s: re.sub(r"^should return the correct ", "should return the ", s),
+             lambda s: re.sub(r"^should ", "should correctly ", s), lambda s: s.replace("should ", "should still ", 1)]
+    for k in range(len(forms)):
+        new = forms[(pick([title], len(forms), salt) + k) % len(forms)](title)
+        if new != title:
+            return new
+    return title + " 2"
+
+
+def _file_with(ls, start, end, new_block):
+    return ls[:start] + new_block + ls[end + 1:]
+
+
+def r3_plants(p):
+    """[(new_file_lines, describe_start_0, finding_line_0, form)]"""
+    ls, d = p["file_lines"], p["desc"]
+    out = []
+    tests = [c for c in d["children"] if _is_test(c)]
+    for t in tests:                                          # 1. a single-line assertion written twice
+        for s in body_statements(ls, t):
+            if s[0] == s[1] and _is_expect(ls[s[0]]) and "resolves" not in ls[s[0]] and "rejects" not in ls[s[0]]:
+                new = ls[:s[0] + 1] + [ls[s[0]]] + ls[s[0] + 1:]
+                out.append((new, d["start"] + (d["start"] > s[0]), s[0] + 1, "duplicate-assertion"))
+    for t in tests:                                          # 2. the same test twice under a reworded title
+        if t["end"] - t["start"] > 14 or not t["title"]:
+            continue
+        block = ls[t["start"]:t["end"] + 1]
+        new_title = _retitle(t["title"], "r3t")
+        q = block[0][block[0].find(t["title"]) - 1]
+        copy = [block[0].replace(q + t["title"] + q, q + new_title.replace(q, "\\" + q) + q, 1)] + block[1:]
+        new = ls[:t["end"] + 1] + [""] + copy + ls[t["end"] + 1:]
+        out.append((new, d["start"], t["end"] + 2, "duplicate-test"))
+    out += _r3_dataflow_plants(p)
+    return out
+
+
+def _known_outputs(ls):
+    """{(obj, method): CONSTANT} from assertions like `expect(await obj.m()).toBe(CONST)` (a no-argument SUT method
+    whose value the file hardcodes elsewhere)."""
+    out = {}
+    for l in ls:
+        m = re.match(r"^\s*expect\((?:await\s+)?(\w+)\.(\w+)\(\)\)\.toBe\(([A-Z][A-Z0-9_]*)\)\s*$", l)
+        if m:
+            out[(m.group(1), m.group(2))] = m.group(3)
+    return out
+
+
+def _r3_dataflow_plants(p):
+    ls, d = p["file_lines"], p["desc"]
+    method = re.sub(r"^static\s+|\(\)$", "", (d["title"] or "").strip())
+    out = []
+    if not re.match(r"^\w+$", method):
+        return out
+    known = _known_outputs(ls)
+    for t in [c for c in d["children"] if _is_test(c)]:
+        if "async" not in ls[t["start"]]:
+            continue
+        tt = _stmt(ls, (t["start"], t["end"]))
+        for (obj, m), const in sorted(known.items()):
+            if m == method or obj not in _sut_calls(tt, method):
+                continue
+            for s in body_statements(ls, t):
+                l = ls[s[0]]
+                if s[0] != s[1] or not _is_expect(l) or not re.search(r"\)\.(?:not\.)?to\w+\(" + const + r"\)\s*$", l):
+                    continue
+                var = re.sub(r"^get", "", m)
+                var = (var[:1].lower() + var[1:]) or "value"
+                if re.search(r"\b" + var + r"\b", tt):
+                    continue
+                ind = indent(l)
+                new = ls[:s[0]] + [f"{ind}const {var} = await {obj}.{m}()", ""] + \
+                    [re.sub(r"\(" + const + r"\)\s*$", f"({var})", l)] + ls[s[0] + 1:]
+                out.append((new, d["start"], s[0], "sut-expected-value"))
+                break
+    known = _known_call_outputs(ls)                          # data-v13: another SUT method's output as an INPUT
+    for t in [c for c in d["children"] if _is_test(c)]:
+        tt = _stmt(ls, (t["start"], t["end"]))
+        if not _sut_calls(tt, method):
+            continue
+        done = False
+        for (obj, m, args, aw), const in sorted(known.items()):
+            if done or m == method or obj not in _sut_calls(tt, method):
+                continue
+            var = re.sub(r"^DUMMY_|^EXPECTED_", "", const).lower()
+            var = re.sub(r"_(\w)", lambda x: x.group(1).upper(), var)
+            if not re.match(r"^[a-z]\w*$", var) or re.search(r"\b" + var + r"\b", tt):
+                continue
+            for s in body_statements(ls, t):
+                if s[0] != s[1] or not re.search(re.escape(obj) + r"\." + re.escape(method) + r"\s*\([^\n]*\b" + const + r"\b", ls[s[0]]):
+                    continue
+                l = ls[s[0]]
+                at = l.index(obj + "." + method)
+                ind = indent(l)
+                new = ls[:s[0]] + [f"{ind}const {var} = {'await ' if aw else ''}{obj}.{m}({args})", ""] + \
+                    [l[:at] + re.sub(r"\b" + const + r"\b", var, l[at:], count=1)] + ls[s[0] + 1:]
+                out.append((new, d["start"], s[0], "sut-input-value"))
+                done = True
+                break
+    return out
+
+
+def _known_call_outputs(ls):
+    """{(obj, method, args, awaited): CONSTANT} from `expect(await obj.m(ARGS)).toBe(CONST)` with simple arguments
+    (the file hardcodes what the SUT method returns for those arguments)."""
+    out = {}
+    for l in ls:
+        m = re.match(r"^\s*expect\((await\s+)?(\w+)\.(\w+)\(([\w\s,.'\"]+)\)\)\.toBe\(([A-Z][A-Z0-9_]*)\)\s*$", l)
+        if m and m.group(4).strip():
+            out[(m.group(2), m.group(3), m.group(4).strip(), bool(m.group(1)))] = m.group(5)
+    return out
+
+
+# ---- R6 assert all relevant return fields
+def _asserted_fields(ls, t, method, fields):
+    """For each test statement capturing the method's result: (capture line, asserted fields | 'all') ; None if unclear."""
+    caps = []
+    sts = body_statements(ls, t)
+    for n, s in enumerate(sts):
+        st = _stmt(ls, s)
+        rest = "\n".join(_stmt(ls, x) for x in sts[n + 1:])
+        m = re.match(r"^\s*(?:const|let)\s+\{([^}]*)\}\s*=\s*(?:await\s+)?\w+\." + re.escape(method) + r"\s*\(", st)
+        if m:
+            if "..." in m.group(1):
+                return None
+            got = set()
+            for part in m.group(1).split(","):
+                kv = [x.strip() for x in part.split(":")]
+                if not kv[0]:
+                    continue
+                local = kv[-1].split("=")[0].strip()
+                if re.search(r"expect\([^\n]*\b" + re.escape(local) + r"\b", rest):
+                    got.add(kv[0])
+            caps.append((s[0], got))
+            continue
+        m = re.match(r"^\s*(?:const|let)\s+(\w+)\s*=\s*(?:await\s+)?\w+\." + re.escape(method) + r"\s*\(", st)
+        if m:
+            v = m.group(1)
+            if re.search(r"expect\(" + v + r"\)\s*\.(?:toEqual|toStrictEqual)\(", rest):
+                caps.append((s[0], "all"))
+            else:
+                caps.append((s[0], set(re.findall(r"expect\(" + v + r"\.(\w+)", rest))))
+            continue
+        if re.search(r"expect\((?:await\s+)?\w+\." + re.escape(method) + r"\s*\(", st) and re.search(r"\.(?:toEqual|toStrictEqual)\(", st):
+            caps.append((s[0], "all"))
+        elif re.search(r"expect\(\w+\." + re.escape(method) + r"\s*\(.*\)\)\s*\.resolves\.(?:toEqual|toStrictEqual)\(", st):
+            caps.append((s[0], "all"))
+    return caps
+
+
+def r6_findings(p):
+    ctx, ls, d = p.get("ctx"), p["file_lines"], p["desc"]
+    out, why = [], []
+    if not ctx or not ctx.get("fields") or len(ctx["fields"]) < 2:
+        return out, why
+    for t in [c for c in d["children"] if _is_test(c)]:
+        caps = _asserted_fields(ls, t, ctx["name"], ctx["fields"])
+        if caps is None:
+            why.append("R6: rest destructuring")
+            continue
+        for line, got in caps:
+            if got == "all":
+                continue
+            missing = [f for f in ctx["fields"] if f not in got]
+            if missing and got:
+                out.append((line, ""))                       # some returned fields asserted, others not
+            elif missing:
+                why.append("R6: result captured but no field asserted")
+    return out, why
+
+
+def r6_plants(p):
+    ctx, ls, d = p.get("ctx"), p["file_lines"], p["desc"]
+    out = []
+    if not ctx or not ctx.get("fields") or len(ctx["fields"]) < 2:
+        return out
+    for t in [c for c in d["children"] if _is_test(c)]:
+        for s in body_statements(ls, t):
+            st = ls[s[0]]
+            mv = re.match(r"^\s*(?:const|let)\s+(\w+)\s*=\s*(?:await\s+)?\w+\." + re.escape(ctx["name"]) + r"\s*\(.*\)\s*$", st)
+            if mv and s[0] == s[1]:                          # data-v13: `const result = ...` + expect(result.<field>) lines
+                v = mv.group(1)
+                rest = range(s[1] + 1, t["end"])
+                per = {f: [i for i in rest if re.search(r"expect\(" + v + r"\." + f + r"\b", ls[i])] for f in ctx["fields"]}
+                other = any(re.search(r"\b" + v + r"\b(?!\.(?:" + "|".join(ctx["fields"]) + r")\b)", ls[i]) for i in rest)
+                if not other and all(per.values()) and all(_is_expect(ls[i]) and ls[i].strip().endswith(")") for f in per for i in per[f]):
+                    f = choose(ls[s[0]:s[0] + 1], ctx["fields"], "r6v")
+                    out.append(([x for i, x in enumerate(ls) if i not in per[f]], d["start"], s[0], "drop-field-var"))
+            m = re.match(r"^(\s*(?:const|let)\s+\{)([^}]*)(\}\s*=\s*(?:await\s+)?\w+\." + re.escape(ctx["name"]) + r"\s*\(.*)$", st)
+            if not m or s[0] != s[1] and not ls[s[1]].strip().endswith(")"):
+                continue
+            keys = [x.strip() for x in m.group(2).split(",") if x.strip()]
+            if any(":" in k or "=" in k for k in keys) or set(keys) != set(ctx["fields"]):
+                continue
+            for k in keys:
+                lines_k = [i for i in range(s[1] + 1, t["end"]) if re.search(r"\b" + k + r"\b", ls[i])]
+                if not lines_k or any(not (_is_expect(ls[i]) and ls[i].strip().endswith(")")) for i in lines_k):
+                    continue                                 # only drop single-line assertions that name the field
+                kept = [x for x in keys if x != k]
+                new_l = f"{m.group(1)} {', '.join(kept)} {m.group(3)}"
+                new = [x for i, x in enumerate(ls) if i not in lines_k]
+                new[s[0]] = new_l
+                out.append((new, d["start"], s[0], "drop-field"))
+    return out
+
+
+# ---- R8 hooks hold only the setup every test of the suite shares
+def _uses(t_text, name):
+    return bool(re.search(r"(?<![.\w])" + re.escape(name) + r"\b", t_text)) and not _declares(t_text, name)
+
+
+def r8_findings(p):
+    ls, d = p["file_lines"], p["desc"]
+    out, why = [], []
+    hooks = [c for c in d["children"] if c["type"] in ("beforeEach", "beforeAll")]
+    tests = _tests_in(d)
+    for h in hooks:
+        for s in body_statements(ls, h):
+            st = _stmt(ls, s)
+            m = re.match(r"^\s*(\w+)\s*=\s*(.*)", st, re.S)
+            if re.match(r"^\s*(?:jest\.(?:clearAllMocks|resetAllMocks|restoreAllMocks)\(\)|\w+\.mock(?:Clear|Reset)\(\))\s*$", st):
+                continue                                     # resetting mocks: not setup
+            if not m or re.match(r"^\s*\w+\s*==", st):
+                why.append("R8: hook statement other than a variable assignment")
+                continue
+            name, rhs = m.group(1), m.group(2)
+            if re.search(r"jest\.fn|mock", rhs, re.I):
+                why.append("R8: mock wiring in a hook")
+                continue
+            texts = [_stmt(ls, (t["start"], t["end"])) for t in tests]
+            others = "\n".join(_stmt(ls, x) for x in body_statements(ls, h) if x != s)
+            exp = re.search(r"^(?:await\s+)?(\w+)\.(\w+)\s*\(", rhs.strip())
+            if exp and any(re.search(r"\)\s*\.(?:resolves\.|not\.)?to\w+\([^\n]*\b" + name + r"\b", x) for x in texts) \
+                    and not any(re.search(r"\b" + name + r"\.\w+\s*\(", x) for x in texts):
+                out.append((s[0], ""))                       # the SUT computes an expected value in the hook
+                continue
+            if _uses(others, name):
+                continue
+            used = [_uses(x, name) for x in texts]
+            if not all(used):
+                out.append((s[0], ""))                       # setup that only some tests need
+    return out, why
+
+
+def r8_plants(p):
+    """Move one test's own setup into a hook of the describe; or compute an expected value with the SUT in a hook."""
+    ls, d = p["file_lines"], p["desc"]
+    out = []
+    tests = [c for c in d["children"] if _is_test(c)]
+    if len(tests) < 2 or any(c["type"] == "describe" for c in d["children"]):
+        return out
+    hooks = [c for c in d["children"] if c["type"] == "beforeEach"]
+    first_child = min(c["start"] for c in d["children"])
+    ind = " " * (d["indent"] + 2)
+    for t in tests:
+        sts = body_statements(ls, t)
+        for s in sts[:2]:
+            st = _stmt(ls, s)
+            m = re.match(r"^(\s*)const\s+(\w+)\s*=\s*(.*)$", ls[s[0]])
+            if not m or s[1] - s[0] > 6 or re.search(r"\b(?:expect|jest)\b", st):
+                continue
+            name = m.group(2)
+            if any(_uses(_stmt(ls, (o["start"], o["end"])), name) or re.search(r"\b" + name + r"\b", _stmt(ls, (o["start"], o["end"])))
+                   for o in tests if o is not t):
+                continue
+            if re.search(r"\b" + name + r"\b", "\n".join(ls[d["start"]:first_child])):
+                continue
+            body = [ls[s[0]].replace(m.group(1) + "const ", ind + "  ", 1)] + \
+                   [ind + "  " + l[len(m.group(1)):] if l.startswith(m.group(1)) else l for l in ls[s[0] + 1:s[1] + 1]]
+            is_async = "await " in st
+            wo = ls[:s[0]] + ls[s[1] + 1 + (s[1] + 1 < len(ls) and not ls[s[1] + 1].strip()):]
+            if hooks:                                        # into the existing hook (its first statement)
+                h = hooks[0]
+                hb = body_statements(ls, h)
+                at = hb[-1][1] + 1 if hb else h["start"] + 1
+                if at > s[0]:
+                    continue
+                new = wo[:at] + body + wo[at:]
+                if is_async and "async" not in new[h["start"]]:
+                    new[h["start"]] = new[h["start"]].replace("(() =>", "(async () =>", 1)
+                decl = ind + f"let {name}"
+                new = new[:d["start"] + 1] + [decl, ""] + new[d["start"] + 1:]
+                line = at + 2
+            else:
+                hook = [ind + f"let {name}", "", ind + f"beforeEach({'async ' if is_async else ''}() => {{"] + body + [ind + "})", ""]
+                new = wo[:first_child] + hook + wo[first_child:]
+                line = first_child + 3
+            if not re.match(r"^\s*" + name + r"\s*=", new[line]):
+                continue
+            out.append((new, d["start"], line, "move-setup"))
+            break
+    known = _known_outputs(ls)
+    for (obj, m), const in sorted(known.items()):          # the SUT computes the expected value in a hook
+        hits = [i for t in tests for i in range(t["start"], t["end"] + 1)
+                if re.search(r"\)\.(?:not\.)?to\w+\(" + const + r"\)\s*$", ls[i]) and obj in _stmt(ls, (t["start"], t["end"]))]
+        if not hits or hooks or re.match(r"^\w+$", d["title"] or "") and d["title"] == m:
+            continue
+        scope = "\n".join("\n".join(ls[a["start"]:min([c["start"] for c in a["children"] if c["type"] not in HOOKS] + [a["end"]])])
+                          for a in ancestors(d) + [d])
+        if not re.search(r"(?:\b(?:let|const|var)\s+" + obj + r"\b|^\s*" + obj + r"\s*=)", scope, re.M):
+            continue                                         # the hook can only use an object the describe chain holds
+        var = re.sub(r"^get", "", m)
+        var = var[:1].lower() + var[1:]
+        if re.search(r"\b" + var + r"\b", _stmt(ls, (d["start"], d["end"]))):
+            continue
+        new = [re.sub(r"\(" + const + r"\)\s*$", f"({var})", l) if i in hits else l for i, l in enumerate(ls)]
+        hook = [ind + f"let {var}", "", ind + "beforeEach(async () => {", ind + f"  {var} = await {obj}.{m}()", ind + "})", ""]
+        new = new[:first_child] + hook + new[first_child:]
+        out.append((new, d["start"], first_child + 3, "sut-value-in-hook"))
+        break
+    return out
+
+
+# ---- R11 optional parameters and documented errors covered
+def _call_arg_count(t, at):
+    """Number of top-level arguments of the call whose '(' is at index `at` of t."""
+    depth, n, empty = 0, 0, True
+    for ch in t[at:]:
+        if ch in "([{":
+            depth += 1
+            if depth == 1:
+                continue
+        elif ch in ")]}":
+            depth -= 1
+            if depth == 0:
+                return 0 if empty else n + 1
+        if depth == 1:
+            if ch == ",":
+                n += 1
+            elif not ch.isspace():
+                empty = False
+    return None
+
+
+def r11_items(ctx):
+    """What the method's contract asks tests for: [('throws', ErrorClass)] + [('param', name, position)]."""
+    doc = "\n".join(ctx["doc"])
+    items = [("throws", m) for m in dict.fromkeys(re.findall(r"@throws\s*\{(\w+)\}", doc)) if m != "Error"]
+    params = _params(ctx["doc"][-1]) or []
+    names = [re.split(r"\s*=", re.sub(r"^\.\.\.", "", x))[0].strip() for x in params]
+    for m in re.finditer(r"@param\s*" + TYPE_EXPR + r"\s*\[([\w$]+)(?:=[^\]]*)?\]", doc):
+        if m.group(1) in names:
+            items.append(("param", m.group(1), names.index(m.group(1))))
+    return items
+
+
+def _covers(item, ls, t, method):
+    tt = _stmt(ls, (t["start"], t["end"]))
+    if item[0] == "throws":
+        return any(_is_expect(_stmt(ls, s)) and re.search(r"\b" + item[1] + r"\b", _stmt(ls, s)) for s in body_statements(ls, t)) \
+            or bool(re.search(r"\b" + item[1] + r"\b", tt) and re.search(r"toThrow|rejects|toBeInstanceOf", tt))
+    for m in re.finditer(r"\." + re.escape(method) + r"\s*\(", tt):
+        n = _call_arg_count(tt, m.end() - 1)
+        if n is not None and n > item[2]:
+            return True
+    return False
+
+
+def r11_findings(p):
+    """An item of the contract (a documented @throws class, an optional parameter) that no test of the method covers
+    (its describe or another test of the file that calls it): a finding on the describe line. build_v11 leaves out
+    ORIGINAL packs with such a finding (an untested @throws may be dead, which is E4, not R11); plants are exact."""
+    ctx, ls, d = p.get("ctx"), p["file_lines"], p["desc"]
+    if not ctx:
+        return [], []
+    tests = _tests_in(d) + p.get("extra", [])
+    for item in r11_items(ctx):
+        if not any(_covers(item, ls, t, ctx["name"]) for t in tests):
+            return [(d["start"], "")], []
+    return [], []
+
+
+def r11_plants(p):
+    ctx, ls, d = p.get("ctx"), p["file_lines"], p["desc"]
+    out = []
+    if not ctx or any(c["type"] == "describe" for c in d["children"]):
+        return out
+    tests = [c for c in d["children"] if _is_test(c)]
+    for item in r11_items(ctx):
+        cov = [t for t in tests if _covers(item, ls, t, ctx["name"])]
+        if not cov or len(cov) == len(tests) or any(_covers(item, ls, t, ctx["name"]) for t in p.get("extra", [])):
+            continue
+        drop = set()
+        for t in cov:
+            e = t["end"] + (t["end"] + 1 < len(ls) and not ls[t["end"] + 1].strip())
+            if t is tests[-1] and not ls[t["start"] - 1].strip():
+                drop |= set(range(t["start"] - 1, t["end"] + 1))
+            else:
+                drop |= set(range(t["start"], e + 1))
+        new = [l for i, l in enumerate(ls) if i not in drop]
+        start = d["start"] - sum(1 for i in drop if i < d["start"])
+        out.append((new, start, start, f"untested-{item[0]}"))
+    return out
+
+
+TESTSUITE = {"R3": r3_findings, "R6": r6_findings, "R8": r8_findings, "R11": r11_findings}
+TESTSUITE_PLANTS = {"R3": r3_plants, "R6": r6_plants, "R8": r8_plants, "R11": r11_plants}
+
+
+def suite_detect(p):
+    """Findings of a testsuite pack: [(rule, file_line_1based, suggestion)] and the undecidable reasons."""
+    out, why = [], []
+    for rule, fn in TESTSUITE.items():
+        fs, w = fn(p)
+        out += [(rule, i + 1, s) for i, s in fs]
+        why += w
+    seen, uniq = set(), []
+    for f in sorted(out, key=lambda f: (f[1], rule_num(f[0]))):
+        if f[1] not in seen:                                 # one finding per line
+            seen.add(f[1])
+            uniq.append(f)
+    return uniq, why
+
+
+def suite_undecidable(p):
+    """The right label needs information the pack doesn't show (training leaves the pack out, CI doesn't review it)."""
+    d = p["desc"]
+    if d["each"] or any(c.get("each") for c in _tests_in(d)):
+        return "testsuite: describe.each / test.each (titles and arguments are generated)"
+    fs, why = suite_detect(p)
+    if why:
+        return why[0]
+    return None                                              # (R6 is trained since data-v13)
+
+
+# ---- R10: the testcov pack (source class public methods vs the test file's describes)
+def public_methods(ls, ci):
+    """[(line_index, name)] of public methods declared in the class at line ci (no _/# names, no constructor/getter,
+    no @private/@protected JSDoc)."""
+    out = []
+    for j in range(ci + 1, class_end(ls, ci)):
+        m = re.match(r"^  (?:static\s+)?(?:async\s+)?\*?([a-zA-Z]\w*)\s*\(.*\)\s*\{", ls[j])
+        if not m or m.group(1) in ("constructor", "if", "for", "while", "switch", "catch") or re.match(r"^  (?:get|set)\s", ls[j]):
+            continue
+        doc = "\n".join(jsdoc_above(ls, j))
+        if re.search(r"@(?:private|protected|internal|abstract)\b", doc) or ls[j + 1].strip().startswith("throw "):
+            continue                                         # (a stub that only throws: abstract / unsupported)
+        out.append((j, m.group(1)))
+    if re.search(r"@(?:interface|abstract)\b", "\n".join(jsdoc_above(ls, ci))):
+        return []                                            # an interface / abstract class: nothing to test here
+    return out
+
+
+def tested_names(titles):
+    return {re.sub(r"^static\s+|\(\)$", "", t.strip()) for t in titles}
+
+
+def cov_pack(src_rel, src_lines, ci, test_rel, test_lines):
+    blocks = suite_blocks(test_lines)
+    cname = re.match(r"^(?:export\s+)?(?:default\s+)?class\s+(\w+)", src_lines[ci]).group(1)
+    tops = [b for b in blocks if b["type"] == "describe" and (b["title"] or "").strip() == cname]
+    if not tops:
+        return None
+    top = tops[0]
+    titles, describes = [], []
+    for b in blocks:
+        if b["type"] == "describe" and top["start"] <= b["start"] <= top["end"]:
+            depth = len([a for a in ancestors(b) if top["start"] <= a["start"]])
+            titles.append("  " * depth + f"describe('{b['title']}')")
+            if b is not top:
+                describes.append(b["title"] or "")
+    meths = public_methods(src_lines, ci)
+    if not meths:
+        return None
+    nums = [ci] + [j for j, _ in meths]
+    p = {"kind": "testcov", "file": src_rel, "start": ci + 1, "nums": [n + 1 for n in nums], "lines": [src_lines[n] for n in nums],
+         "ctx": {"test": test_rel, "titles": titles, "describes": describes}, "methods": meths, "class": cname,
+         "file_lines": src_lines, "test_lines": test_lines, "top": top}
+    if len(render_pack(p, src_rel)) > PACK_MAX_CHARS:
+        return None
+    return p
+
+
+def cov_undecidable(p, mentioned):
+    _, why = cov_detect(p, mentioned)
+    return why[0] if why else None
+
+
+def cov_detect(p, mentioned=None):
+    """R10 on a testcov pack. A method without a describe of its name is a finding when no test of the repo calls it
+    (`mentioned(name)` False); when some test calls it elsewhere, the pack is undecidable."""
+    names = tested_names(p["ctx"]["describes"])
+    out, why = [], []
+    for j, name in p["methods"]:
+        if name in names:
+            continue
+        if mentioned is not None and not mentioned(name):
+            out.append(("R10", j + 1, ""))
+        else:
+            why.append(f"R10: {name} has no describe of its own but may be tested elsewhere")
+    return out, why
+
+
+def cov_packs(path, lines, res):
+    """testcov packs of one source file: each class with a paired unit test file (a describe named after the class)."""
+    out = []
+    for i, l in enumerate(lines):
+        m = re.match(r"^(?:export\s+)?(?:default\s+)?class\s+(\w+)", l)
+        if not m:
+            continue
+        for rel, tl in sorted(res.tests().items()):
+            if any(b["type"] == "describe" and (b["title"] or "").strip() == m.group(1) for b in suite_blocks(tl)):
+                p = cov_pack(path, lines, i, rel, tl)
+                if p:
+                    out.append(p)
+                break
+    return out
+
+
+def pack_undecidable(p, res):
+    if p["kind"] == "method":
+        return method_undecidable(p)
+    return suite_undecidable(p) if p["kind"] == "testsuite" else cov_undecidable(p, res.mentioned)
+
+
+def cov_plants(p):
+    """Remove the describe of one public method from the test file (its tests are missing)."""
+    out = []
+    blocks = suite_blocks(p["test_lines"])
+    for j, name in p["methods"]:
+        ds = [b for b in blocks if b["type"] == "describe" and re.sub(r"^static\s+|\(\)$", "", (b["title"] or "").strip()) == name
+              and p["top"]["start"] < b["start"] <= p["top"]["end"]]
+        if len(ds) != 1:
+            continue
+        b = ds[0]
+        e = b["end"] + (b["end"] + 1 < len(p["test_lines"]) and not p["test_lines"][b["end"] + 1].strip())
+        new_t = p["test_lines"][:b["start"]] + p["test_lines"][e + 1:]
+        if re.search(r"\." + name + r"\s*\(", "\n".join(new_t)):
+            continue                                         # still called by another test: not a clean plant
+        out.append((new_t, j, name))
+    return out
+
+
+# ================================================================== method packs (phase 2, data-v13)
+# jsdoc R16, R19, R27, R31, R33 and errors E7, E8 judge a METHOD WITH ITS BODY, so they get their own input kind
+# "method": the enclosing class's JSDoc block + class line (R19 / E7 need the class's @interface / @abstract tag) and,
+# after a gap, the method's JSDoc block(s) (earlier @overload blocks included, R27) + declaration + body. All lines are
+# real file lines (numbered). Only documented class members are packed (methods, getters, constructors, static ones);
+# one-line bodies and multi-line signatures are not. Detectors return [(rule, file_line_0, suggestion)] plus
+# undecidable reasons (a pack with a reason is left out of training and not reviewed in CI).
+# Not trained: errors E3 (needs to know what an external dependency throws and whether its condition can occur by
+# construction: judgement, see training/PHASE2_V13.md).
+CLASS_DECL = r"^(?:export\s+)?(?:default\s+)?class\s+(\w+)"
+MEMBER_DECL = re.compile(r"^  (?:static\s+)?(?:async\s+)?(?:(get)\s+)?\*?(#?[\w$]+)\s*\((.*)\)\s*\{\s*$")
+NIE = r"\bthrow new NotImplementedError\b"
+AE = r"\bthrow new AssertionError\b"
+COMPOUND = r"^[a-z][a-zA-Z0-9]*Or[A-Z]\w*$"                     # seedOrSigner: a union of modes in one name
+AMOUNT_NAME = r"^(?:amount|fee|maxFee|[a-z]\w*(?:Amount|Fee))$"   # user-facing numeric inputs (R33)
+
+
+def doc_blocks_above(ls, j):
+    """[(start, end)] 0-based: the JSDoc block that ends right above line j, plus the @overload blocks before it that
+    are separated from it by blank lines only (R27)."""
+    k = j - 1
+    if k < 0 or not ls[k].strip().endswith("*/"):
+        return []
+    out = []
+    while True:
+        e = k
+        while k >= 0 and not ls[k].strip().startswith("/**"):
+            k -= 1
+        if k < 0:
+            return out
+        out.insert(0, (k, e))
+        m = k - 1
+        while m >= 0 and not ls[m].strip():
+            m -= 1
+        if m < 0 or m == k - 1 or not ls[m].strip().endswith("*/"):
+            return out
+        s = m
+        while s >= 0 and not ls[s].strip().startswith("/**"):
+            s -= 1
+        if s < 0 or "@overload" not in "\n".join(ls[s:m + 1]):
+            return out
+        k = m
+
+
+def class_tag(ls, ci):
+    """'interface' / 'abstract' / None: the tag of the class's JSDoc block."""
+    bs = doc_blocks_above(ls, ci)
+    t = "\n".join(ls[bs[-1][0]:bs[-1][1] + 1]) if bs else ""
+    return "interface" if re.search(r"@interface\b", t) else "abstract" if re.search(r"@abstract\b", t) else None
+
+
+def param_names(decl):
+    """Names of a one-line signature's parameters (defaults dropped, a destructured parameter gives its keys)."""
+    out = []
+    for x in _params(decl) or []:
+        x = re.sub(r"^\.\.\.", "", x).split("=")[0].strip()
+        out += re.findall(r"[A-Za-z_$][\w$]*", x) if x[:1] in "{[" else [x]
+    return out
+
+
+def method_pack(path, ls, ci, j):
+    m = MEMBER_DECL.match(ls[j])
+    blocks = doc_blocks_above(ls, j)
+    if not m or not blocks:
+        return None
+    ce = class_end(ls, ci)
+    end = next((k for k in range(j + 1, ce) if re.match(r"^  \}\s*$", ls[k])), None)
+    if end is None:
+        return None
+    cb = doc_blocks_above(ls, ci)
+    nums = list(range(cb[-1][0] if cb else ci, ci + 1)) + list(range(blocks[0][0], end + 1))
+    p = {"kind": "method", "file": path, "start": nums[0] + 1, "nums": [n + 1 for n in nums], "lines": [ls[n] for n in nums],
+         "file_lines": ls, "class_line": ci, "class_name": re.match(CLASS_DECL, ls[ci]).group(1), "docs": blocks, "decl": j,
+         "end": end, "name": m.group(2), "getter": bool(m.group(1)), "params": param_names(ls[j])}
+    if len(render_pack(p, path)) > PACK_MAX_CHARS:
+        return None
+    return p
+
+
+def method_packs(path, lines, res=None):
+    """Method packs of one source file: every documented member of every top-level class."""
+    out = []
+    for ci, l in enumerate(lines):
+        if not re.match(CLASS_DECL, l):
+            continue
+        for j in range(ci + 1, class_end(lines, ci)):
+            if MEMBER_DECL.match(lines[j]):
+                p = method_pack(path, lines, ci, j)
+                if p:
+                    out.append(p)
+    return out
+
+
+def repack_method(p, new, ci, j):
+    """The pack of the same member after a plant edited the file (ci/j = the class and declaration lines in `new`)."""
+    return method_pack(p["file"], new, ci, j)
+
+
+# ---- shared facts of a method pack
+def _doc_lines(p):
+    return [k for b, e in p["docs"] for k in range(b, e + 1)]
+
+
+def _doc_text(p):
+    return "\n".join(p["file_lines"][k] for k in _doc_lines(p))
+
+
+def _body(p):
+    return list(range(p["decl"] + 1, p["end"]))
+
+
+def _nested(p):
+    """{body line: True when it sits inside a nested function (arrow / function expression / object method)}."""
+    ls, out, frames = p["file_lines"], {}, []
+    for k in _body(p):
+        l, s = p["file_lines"][k], p["file_lines"][k].strip()
+        ind = len(indent(l))
+        while frames and s.startswith("}") and ind <= frames[-1]:
+            frames.pop()
+        out[k] = bool(frames)
+        if re.search(r"(?:=>|\bfunction\b[^{]*)\s*\{\s*$", l) or \
+                re.match(r"^\s*(?:async\s+)?(?!if\b|for\b|while\b|switch\b|catch\b|else\b)[\w$]+\s*\([^()]*\)\s*\{\s*$", l):
+            frames.append(ind)
+    return out
+
+
+def _is_stub(p):
+    """The body is one `throw new NotImplementedError(...)` statement."""
+    ls = p["file_lines"]
+    code = [k for k in _body(p) if ls[k].strip() and not ls[k].strip().startswith("//")]
+    return bool(code) and re.search(NIE, ls[code[0]]) and ls[code[0]].strip().startswith("throw") and \
+        all(len(indent(ls[k])) > len(indent(ls[code[0]])) or re.match(r"^\s*\)\s*$", ls[k]) for k in code[1:])
+
+
+def _public(p):
+    return not p["name"].startswith(("_", "#")) and not re.search(r"@(?:private|protected|internal)\b", _doc_text(p))
+
+
+def _tag_params(p, k_lines):
+    """[(line, type, name, optional, dotted)] of the @param tags on the given lines."""
+    out = []
+    for k in k_lines:
+        m = re.match(r"^\s*\* @param\s*(" + TYPE_EXPR + r")\s*(\[)?([\w$.]+)", p["file_lines"][k])
+        if m:
+            out.append((k, m.group(1)[1:-1].strip(), m.group(3), bool(m.group(2)), "." in m.group(3)))
+    return out
+
+
+# ---- R16 @returns includes | null when the method can return null
+NULL_RETURN = re.compile(r"(?:^|[;{)]\s*|\belse\s+)return\s+(.*?);?\s*(?://.*)?$")
+
+
+def _null_returns(p):
+    """(lines that can return null, lines whose returned expression holds null in a way the detector can't read)."""
+    ls, nested, sure, unsure = p["file_lines"], _nested(p), [], []
+    for k in _body(p):
+        if nested[k]:
+            continue
+        m = NULL_RETURN.search(ls[k].strip())
+        if not m or not re.search(r"\bnull\b", re.sub(r"[!=]==?\s*null\b|\bnull\s*[!=]==?", "", m.group(1))):
+            continue                                         # (null only compared with: not returned)
+        e = m.group(1).strip()
+        if e == "null" or (not re.search(r"[{\[(]", e) and re.search(r"(?:\?\?|\|\||\?|:)\s*null$|\?\s*null\s*:", e)):
+            sure.append(k)
+        else:
+            unsure.append(k)
+    return sure, unsure
+
+
+def _add_null(l):
+    m = re.search(r"@returns\s*(" + TYPE_EXPR + ")", l)
+    t = m.group(1)[1:-1]
+    pm = re.match(r"^(\s*)Promise<(.*)>(\s*)$", t)
+    new = f"{pm.group(1)}Promise<{pm.group(2)} | null>{pm.group(3)}" if pm else f"{t} | null"
+    return l[:m.start(1)] + "{" + new + "}" + l[m.end(1):]
+
+
+def m_r16(p):
+    ls = p["file_lines"]
+    sure, unsure = _null_returns(p)
+    if not sure and not unsure:
+        return [], []
+    rets = [k for b, e in p["docs"] for k in range(b, e + 1) if re.search(r"@returns\b", ls[k])]
+    if not rets:
+        return [], ["R16: the method returns null but has no @returns tag"]
+    k = rets[-1]
+    m = re.search(r"@returns\s*(" + TYPE_EXPR + ")", ls[k])
+    if not m:
+        return [], ["R16: the @returns type spans lines"]
+    if re.search(r"\b(?:null|unknown|any)\b|\{\*\}", m.group(1)):
+        return [], []                                        # (unknown / any already admit null)
+    if sure:
+        return [("R16", k, _add_null(ls[k]))], []
+    return [], ["R16: null inside a returned expression"]
+
+
+def r16_plants(p):
+    """[(new_file, ci, j, finding_line_0, form)]: `| null` dropped from a method that returns null; a `return null`
+    guard added after the first `const x = await ...` of a method whose @returns has no null."""
+    ls, out = p["file_lines"], []
+    sure, unsure = _null_returns(p)
+    rets = [k for b, e in p["docs"] for k in range(b, e + 1) if re.search(r"@returns\b", ls[k])]
+    if not rets or unsure:
+        return out
+    k = rets[-1]
+    if sure and re.search(r"@returns\s*\{[^{}]*\s\|\s*null\b", ls[k]):
+        new_l = re.sub(r"\s*\|\s*null\b", "", ls[k], count=1)
+        out.append((replace(ls, k, new_l), p["class_line"], p["decl"], k, "drop-null"))
+    m = re.search(r"@returns\s*(" + TYPE_EXPR + ")", ls[k])
+    if not sure and m and not re.search(r"\b(?:null|void|undefined|boolean|never|unknown|any)\b|Promise<void>|\{\*\}", m.group(1)) and not p["getter"]:
+        nested = _nested(p)
+        for b in _body(p):
+            mm = re.match(r"^(    )const (\w+) = await [\w.]+\(.*\)\s*$", ls[b])
+            if mm and not nested[b]:
+                ind = mm.group(1)
+                new = ls[:b + 1] + ["", f"{ind}if (!{mm.group(2)}) {{", f"{ind}  return null", f"{ind}}}"] + \
+                    ([""] if ls[b + 1].strip() else []) + ls[b + 1:]
+                out.append((new, p["class_line"], p["decl"], k, "null-guard"))
+                break
+    return out
+
+
+def r16_negatives(p):
+    """Clean look-alike: the null-guard position, but the guard throws the method's own documented error."""
+    ls = p["file_lines"]
+    sure, unsure = _null_returns(p)
+    thr = re.findall(r"@throws\s*\{(\w+)\}", _doc_text(p))
+    thr = [t for t in thr if t not in ("Error", "NotImplementedError", "AssertionError") and not re.fullmatch(REASON_ERRORS, t)]
+    if sure or unsure or not thr or p["getter"]:
+        return []
+    nested = _nested(p)
+    for b in _body(p):
+        mm = re.match(r"^(    )const (\w+) = await [\w.]+\(.*\)\s*$", ls[b])
+        if mm and not nested[b]:
+            ind, v = mm.group(1), mm.group(2)
+            msg = f"The {words(v)} is not available."
+            new = ls[:b + 1] + ["", f"{ind}if ({v} === null) {{", f"{ind}  throw new {choose(ls[b:b + 1], thr, 'r16n')}('{msg}')",
+                                f"{ind}}}"] + ([""] if ls[b + 1].strip() else []) + ls[b + 1:]
+            return [(new, p["class_line"], p["decl"], "null-check-throws")]
+    return []
+
+
+# ---- R19 @abstract on abstract methods, @interface / @abstract on the class
+def m_r19(p):
+    ls, ctag, t = p["file_lines"], class_tag(p["file_lines"], p["class_line"]), _doc_text(p)
+    mabs = bool(re.search(r"@abstract\b", t))
+    if ctag == "abstract" and not mabs and _is_stub(p):
+        return [("R19", p["decl"], "")], []               # an abstract class's placeholder method without @abstract
+    if ctag is None and mabs:
+        if re.match(r"^I[A-Z]", p["class_name"]):
+            return [], ["R19: an I-named class with an @abstract method (missing @interface or @abstract?)"]
+        return [("R19", p["class_line"], "")], []         # an @abstract method in a class without @abstract
+    return [], []
+
+
+def _drop_tag(ls, b, e, tag):
+    """Remove the `@tag` line of the block b..e (a one-line block loses the tag; an empty block is removed)."""
+    for k in range(b, e + 1):
+        if re.match(r"^\s*/\*\*\s*@" + tag + r"\s*\*/\s*$", ls[k]):
+            return ls[:k] + ls[k + 1:], -1
+        if re.match(r"^\s*/\*\*.*@" + tag + r"\b.*\*/\s*$", ls[k]):
+            return replace(ls, k, re.sub(r"\s*@" + tag + r"\b", "", ls[k], count=1)), 0
+        if re.match(r"^\s*\* @" + tag + r"\s*$", ls[k]):
+            new = ls[:k] + ls[k + 1:]
+            if re.match(r"^\s*\*\s*$", new[k - 1]) and (re.match(r"^\s*\*/\s*$", new[k]) or k - 2 >= 0 and new[k - 2].strip() == "/**"):
+                new = new[:k - 1] + new[k:]
+                return new, -2
+            return new, -1
+    return None, 0
+
+
+def r19_plants(p):
+    ls, out = p["file_lines"], []
+    ctag, t = class_tag(ls, p["class_line"]), _doc_text(p)
+    if ctag == "abstract" and re.search(r"@abstract\b", t) and _is_stub(p):
+        b, e = p["docs"][-1]
+        new, d = _drop_tag(ls, b, e, "abstract")
+        if new:
+            out.append((new, p["class_line"], p["decl"] + d, p["decl"] + d, "method-tag-dropped"))
+        cb = doc_blocks_above(ls, p["class_line"])
+        if cb:
+            new, d = _drop_tag(ls, cb[-1][0], cb[-1][1], "abstract")
+            if new and not re.match(r"^I[A-Z]", p["class_name"]):
+                out.append((new, p["class_line"] + d, p["decl"] + d, p["class_line"] + d, "class-tag-dropped"))
+    return out
+
+
+def r19_negatives(p):
+    """Clean look-alike: an @interface class's placeholder method WITH @abstract (the skill's own example)."""
+    ls = p["file_lines"]
+    if class_tag(ls, p["class_line"]) != "interface" or not _is_stub(p) or re.search(r"@abstract\b", _doc_text(p)):
+        return []
+    b, e = p["docs"][-1]
+    if ls[b].strip() != "/**":
+        return []
+    at = next((k for k in range(b, e + 1) if re.match(r"^\s*\* @(?:param|returns|throws|type)\b", ls[k])), e)
+    ind = indent(ls[b])
+    new = ls[:at] + [f"{ind} * @abstract"] + ls[at:]
+    return [(new, p["class_line"], p["decl"] + 1, "interface-method-abstract")]
+
+
+# ---- E7 NotImplementedError only in interface methods and @abstract methods
+def m_e7(p):
+    ls = p["file_lines"]
+    sites = [k for k in _body(p) if re.search(NIE, ls[k])]
+    if not sites:
+        return [], []
+    ctag, mabs = class_tag(ls, p["class_line"]), bool(re.search(r"@abstract\b", _doc_text(p)))
+    if ctag == "interface" or mabs:
+        return [], []
+    if ctag is None and re.match(r"^I[A-Z]", p["class_name"]):
+        return [], ["E7: an I-named class without @interface (missing tag?)"]
+    if ctag == "abstract" and _is_stub(p):
+        return [], []                                    # R19: the method's @abstract tag is missing
+    return [("E7", k, "") for k in sites], []
+
+
+def e7_plants(p, err="NotImplementedError"):
+    """A concrete class's method body replaced by a placeholder throw (form 'stub')."""
+    ls = p["file_lines"]
+    if class_tag(ls, p["class_line"]) or re.match(r"^I[A-Z]", p["class_name"]) or p["name"] == "constructor" or p["getter"]:
+        return []
+    if any(re.search(r"\bthrow new (?:NotImplementedError|UnsupportedOperationError)\b", ls[k]) for k in _body(p)):
+        return []
+    if len(_body(p)) < 2 or p["params"] is None:
+        return []
+    sig = f"{p['name']}({', '.join(p['params'])})"
+    msg = f"'{sig}'" if err == "NotImplementedError" else f"'{p['name']} is not supported by this wallet.'"
+    new = ls[:p["decl"] + 1] + [f"    throw new {err}({msg})"] + ls[p["end"]:]
+    return [(new, p["class_line"], p["decl"], p["decl"] + 1, "stub")]
+
+
+def e7_negatives(p):
+    """Clean look-alike: the same stub with UnsupportedOperationError (E1 decides whether the contract declares it)."""
+    return [(n, ci, j, "unsupported-stub") for n, ci, j, _, _ in e7_plants(p, "UnsupportedOperationError")]
+
+
+# ---- E8 AssertionError never for caller input
+def _guard(ls, k):
+    """The condition guarding the throw on line k: `if (cond) throw ...` on the same line, or `if (cond) {` right above."""
+    m = re.match(r"^\s*(?:\}\s*else\s+)?if\s*\((.*)\)\s*throw\b", ls[k])
+    if m:
+        return m.group(1)
+    j = k - 1
+    m = re.match(r"^\s*(?:\}\s*else\s+)?if\s*\((.*)\)\s*\{\s*$", ls[j]) if j >= 0 else None
+    if m and len(indent(ls[j])) + 2 == len(indent(ls[k])):
+        return m.group(1)
+    return None
+
+
+def _reassigned(p):
+    """Parameters the body assigns to (after that they no longer hold the caller's input)."""
+    t = "\n".join(code_only(p["file_lines"][k]) for k in _body(p))
+    return {x for x in p["params"] or [] if re.search(r"(?<![.\w$])" + re.escape(x) + r"\s*(?:[-+*/%]|\?\?|\|\||&&)?=(?!=)", t)}
+
+
+def m_e8(p):
+    ls, out, why = p["file_lines"], [], []
+    for k in _body(p):
+        if not re.search(AE, ls[k]):
+            continue
+        cond = _guard(ls, k)
+        refs = set(re.findall(r"(?<![.\w$])([A-Za-z_$][\w$]*)", code_only(cond or "")))
+        given = refs & set(p["params"] or []) - _reassigned(p)
+        if cond is not None and given and "this." not in cond:
+            out.append(("E8", k, ""))                       # an AssertionError validating caller input
+        else:
+            why.append("E8: an AssertionError guarding internal state (genuine invariant or not: judgement)")
+    return out, why
+
+
+def e8_plants(p):
+    """A parameter guard's ValueError turned into an AssertionError."""
+    ls, out = p["file_lines"], []
+    for k in _body(p):
+        if not re.search(r"\bthrow new ValueError\b", ls[k]):
+            continue
+        cond = _guard(ls, k)
+        refs = set(re.findall(r"(?<![.\w$])([A-Za-z_$][\w$]*)", code_only(cond or "")))
+        if cond is None or not refs & set(p["params"] or []) - _reassigned(p) or "this." in cond:
+            continue
+        out.append((replace(ls, k, ls[k].replace("throw new ValueError", "throw new AssertionError", 1)),
+                    p["class_line"], p["decl"], k, "param-guard"))
+        break
+    return out
+
+
+# ---- R27 overloads: one @overload block per mode, with mode-specific parameter names
+def m_r27(p):
+    ls, out, why = p["file_lines"], [], []
+    impl = p["params"] or []
+    ov = [(b, e) for b, e in p["docs"] if re.search(r"@overload\b", "\n".join(ls[b:e + 1]))]
+    if len(ov) >= 2:
+        by_pos = {}
+        for b, e in ov:
+            tops = [x for x in _tag_params(p, range(b, e + 1)) if not x[4]]
+            for i, (k, typ, name, _, _) in enumerate(tops):
+                if i < len(impl) and name == impl[i] and re.match(COMPOUND, name):
+                    out.append(("R27", k, ""))              # the implementation's union name in an overload
+                by_pos.setdefault((i, name), set()).add(typ)
+        if any(len(ts) > 1 and not re.match(COMPOUND, n) for (i, n), ts in by_pos.items()):
+            why.append("R27: overloads share a parameter name with different types (is the name mode-specific?)")
+    elif not ov:
+        for k, typ, name, _, dotted in _tag_params(p, _doc_lines(p)):
+            if not dotted and re.match(COMPOUND, name) and "|" in re.sub(r"<[^<>]*>", "", typ):
+                out.append(("R27", k, ""))                  # one union parameter for several modes, no @overload blocks
+    return out, (why if not out else [])
+
+
+def r27_plants(p):
+    ls, out, impl = p["file_lines"], [], p["params"] or []
+    ov = [(b, e) for b, e in p["docs"] if re.search(r"@overload\b", "\n".join(ls[b:e + 1]))]
+    if len(ov) < 2 or len(ov) != len(p["docs"]):
+        return out
+    tops = [[x for x in _tag_params(p, range(b, e + 1)) if not x[4]] for b, e in ov]
+    if not all(tops) or not impl or not re.match(COMPOUND, impl[0]) or any(t[0][2] == impl[0] for t in tops):
+        return out
+    # 1. one overload names its parameter after the implementation's union name
+    bi = pick(ls[p["decl"]:p["decl"] + 1], len(ov), "r27o")
+    k, typ, name = tops[bi][0][:3]
+    new = replace(ls, k, re.sub(r"(@param\s*" + re.escape("{" + typ + "}") + r"\s*\[?)" + re.escape(name) + r"\b",
+                                lambda m: m.group(1) + impl[0], ls[k], count=1))
+    out.append((new, p["class_line"], p["decl"], k, "overload-union-name"))
+    # 2. the overload blocks merged into one block with a union parameter named after the implementation's parameter
+    if len({len(t) for t in tops}) != 1:
+        return out
+    types = []
+    for t in tops:
+        for x in [y.strip() for y in t[0][1].split("|")]:
+            if x not in types:
+                types.append(x)
+    throws, seen = [], set()
+    for b, e in ov:
+        kk = b
+        while kk <= e:
+            if re.match(r"^\s*\* @throws\b", ls[kk]):
+                tag = ls[kk:cont_end(ls, kk)]
+                if tag[0].strip() not in seen:
+                    seen.add(tag[0].strip())
+                    throws += tag
+                kk = cont_end(ls, kk)
+                continue
+            kk += 1
+    fb, fe = ov[0]
+    merged, at, kk = [], None, fb
+    while kk <= fe:
+        l = ls[kk]
+        if re.match(r"^\s*\* @overload\s*$", l):
+            kk += 1
+            continue
+        if re.match(r"^\s*\* @throws\b", l):
+            kk = cont_end(ls, kk)
+            continue
+        if kk == fe:
+            merged += throws
+        if kk == tops[0][0][0]:
+            at = len(merged)
+            l = l.replace("{" + tops[0][0][1] + "}", "{" + " | ".join(types) + "}", 1)
+            l = re.sub(r"(\}\s*\[?)" + re.escape(tops[0][0][2]) + r"\b", lambda m: m.group(1) + impl[0], l, count=1)
+        merged.append(l)
+        kk += 1
+    if at is None or len(types) < 2:
+        return out
+    le = ov[-1][1]
+    new = ls[:fb] + merged + ls[le + 1:]
+    out.append((new, p["class_line"], p["decl"] + len(merged) - (le - fb + 1), fb + at, "merged-union"))
+    return out
+
+
+def r27_negatives(p):
+    """Clean look-alike: an overload's description mentions the other mode; the names stay mode-specific."""
+    ls, impl = p["file_lines"], p["params"] or []
+    ov = [(b, e) for b, e in p["docs"] if re.search(r"@overload\b", "\n".join(ls[b:e + 1]))]
+    if len(ov) < 2:
+        return []
+    for b, e in ov:
+        for k, typ, name, _, dotted in _tag_params(p, range(b, e + 1)):
+            if not dotted and impl and name != impl[0] and re.match(COMPOUND, impl[0]) and re.search(r" - .+\.\s*$", ls[k]):
+                other = re.split(r"Or(?=[A-Z])", impl[0])
+                if name.lower() not in (o.lower() for o in other):
+                    continue
+                alt = next(o for o in other if o.lower() != name.lower())
+                new_l = re.sub(r"\.\s*$", f" (a {words(alt)} is given through the other overload).", ls[k])
+                return [(replace(ls, k, new_l), p["class_line"], p["decl"], "overload-description")]
+    return []
+
+
+# ---- R31 Pick<Config, ...>, not Partial<Config>, for a parameter of which only some fields are read
+def _field_use(p, name):
+    """(fields read in first-read order, True if the parameter is also used whole)."""
+    ls, fields, whole = p["file_lines"], [], False
+    for k in _body(p):
+        c = code_only(ls[k])
+        for m in re.finditer(r"(?<![.\w$])" + re.escape(name) + r"\b(\??\.(\w+))?", c):
+            if m.group(2):
+                if m.group(2) not in fields:
+                    fields.append(m.group(2))
+                continue
+            d = re.match(r"^\s*(?:const|let)\s+\{([^}]*)\}\s*=\s*" + re.escape(name) + r"\s*$", c)
+            if d:
+                for part in d.group(1).split(","):
+                    f = part.split(":")[0].split("=")[0].strip()
+                    if f and f not in fields:
+                        fields.append(f)
+                continue
+            whole = True
+    return fields, whole
+
+
+def m_r31(p):
+    ls, out, why = p["file_lines"], [], []
+    for k, typ, name, opt, dotted in _tag_params(p, list(range(*p["docs"][-1])) + [p["docs"][-1][1]]):
+        m = re.match(r"^Partial<(\w+)>$", typ)
+        if not m or dotted or opt:
+            continue                                         # an optional Partial<> is an override parameter: correct
+        if name not in (p["params"] or []):
+            why.append("R31: the Partial<> parameter is not in the signature")
+            continue
+        fields, whole = _field_use(p, name)
+        if whole or not fields:
+            why.append("R31: the Partial<> parameter is used whole (which fields are needed is not visible)")
+            continue
+        pick_t = "Pick<" + m.group(1) + ", " + " | ".join(f"'{f}'" for f in fields) + ">"
+        out.append(("R31", k, ls[k].replace("{" + typ + "}", "{" + pick_t + "}", 1)))
+    return out, why
+
+
+def r31_plants(p):
+    ls, out = p["file_lines"], []
+    for k, typ, name, opt, dotted in _tag_params(p, list(range(*p["docs"][-1])) + [p["docs"][-1][1]]):
+        if opt or dotted or name not in (p["params"] or []):
+            continue
+        fields, whole = _field_use(p, name)
+        if whole or not fields:
+            continue
+        m = re.match(r"^Pick<(\w+),\s*((?:'\w+'\s*\|?\s*)+)>$", typ)
+        if m and set(re.findall(r"'(\w+)'", m.group(2))) == set(fields):
+            out.append((replace(ls, k, ls[k].replace("{" + typ + "}", "{Partial<" + m.group(1) + ">}", 1)),
+                        p["class_line"], p["decl"], k, "pick-to-partial"))
+        elif re.match(r"^[A-Z]\w*(?:Config|Options|Settings)$", typ) and name in ("config", "options", "settings", "cfg") \
+                and len(fields) <= 4:
+            out.append((replace(ls, k, ls[k].replace("{" + typ + "}", "{Partial<" + typ + ">}", 1)),
+                        p["class_line"], p["decl"], k, "type-to-partial"))
+    return out
+
+
+def r31_negatives(p):
+    """Clean look-alike: the same Partial<> parameter, but optional (an override parameter, which Partial<> is right for)."""
+    out = []
+    for new, ci, j, k, form in r31_plants(p):
+        l = new[k]
+        m = re.match(r"^(\s*\* @param\s*\{Partial<\w+>\}\s*)(\w+)(\s*-\s*)(.*)$", l)
+        if m:
+            out.append((replace(new, k, f"{m.group(1)}[{m.group(2)}]{m.group(3)}If set, overrides these options: {m.group(4)[:1].lower()}{m.group(4)[1:]}"),
+                        ci, j, "optional-override"))
+            break
+    return out
+
+
+# ---- R33 flexible input types: number | bigint amounts, string | number chain ids
+def m_r33(p):
+    ls, out, why = p["file_lines"], [], []
+    if not _public(p):
+        return out, why
+    for k, typ, name, opt, dotted in _tag_params(p, _doc_lines(p)):
+        leaf = name.split(".")[-1]
+        if re.match(AMOUNT_NAME, leaf) and typ in ("number", "bigint"):
+            out.append(("R33", k, ls[k].replace("{" + typ + "}", "{number | bigint}", 1)))
+        elif leaf == "chainId" and typ in ("number", "string"):
+            out.append(("R33", k, ls[k].replace("{" + typ + "}", "{string | number}", 1)))
+        elif leaf == "chainId" and typ == "bigint":
+            why.append("R33: a bigint chain id (which forms to accept is not clear)")
+    return out, why
+
+
+def r33_plants(p):
+    ls, out = p["file_lines"], []
+    if not _public(p):
+        return out
+    for k, typ, name, opt, dotted in _tag_params(p, _doc_lines(p)):
+        leaf = name.split(".")[-1]
+        if re.match(AMOUNT_NAME, leaf) and re.sub(r"\s", "", typ) in ("number|bigint", "bigint|number"):
+            narrow = choose(ls[k:k + 1], ["bigint", "number", "bigint"], "r33a")
+            out.append((replace(ls, k, ls[k].replace("{" + typ + "}", "{" + narrow + "}", 1)), p["class_line"], p["decl"], k, "amount-narrowed"))
+        elif leaf == "chainId" and re.sub(r"\s", "", typ) in ("string|number", "number|string"):
+            narrow = choose(ls[k:k + 1], ["number", "string"], "r33c")
+            out.append((replace(ls, k, ls[k].replace("{" + typ + "}", "{" + narrow + "}", 1)), p["class_line"], p["decl"], k, "chain-id-narrowed"))
+    return out
+
+
+def r33_negatives(p):
+    """Clean look-alike: the same narrowed type on a @private / @protected helper (an internal input, not user-facing)."""
+    ls = p["file_lines"]
+    if _public(p) or not re.search(r"@(?:private|protected)\b", _doc_text(p)):
+        return []
+    for k, typ, name, opt, dotted in _tag_params(p, _doc_lines(p)):
+        if re.match(AMOUNT_NAME, name.split(".")[-1]) and re.sub(r"\s", "", typ) in ("number|bigint", "bigint|number"):
+            return [(replace(ls, k, ls[k].replace("{" + typ + "}", "{bigint}", 1)), p["class_line"], p["decl"], "internal-bigint")]
+    return []
+
+
+METHOD = {"R16": m_r16, "R19": m_r19, "R27": m_r27, "R31": m_r31, "R33": m_r33, "E7": m_e7, "E8": m_e8}
+METHOD_PLANTS = {"R16": r16_plants, "R19": r19_plants, "R27": r27_plants, "R31": r31_plants, "R33": r33_plants,
+                 "E7": e7_plants, "E8": e8_plants}
+METHOD_NEGATIVES = {"R16": r16_negatives, "R19": r19_negatives, "R27": r27_negatives, "R31": r31_negatives,
+                    "R33": r33_negatives, "E7": e7_negatives}   # E8: the planted guard's ValueError original is its twin
+
+
+def method_detect(p):
+    """Findings of a method pack: [(rule, file_line_1based, suggestion)] (one per line) and the undecidable reasons."""
+    out, why = [], []
+    for rule, fn in METHOD.items():
+        fs, w = fn(p)
+        out += [(r, k + 1, s) for r, k, s in fs]
+        why += w
+    seen, uniq = set(), []
+    for f in sorted(out, key=lambda f: (f[1], f[0][0], rule_num(f[0]))):
+        if f[1] not in seen:
+            seen.add(f[1])
+            uniq.append(f)
+    return uniq, why
+
+
+def method_undecidable(p):
+    _, why = method_detect(p)
+    return why[0] if why else None

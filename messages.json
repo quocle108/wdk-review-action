@@ -1,4 +1,72 @@
 {
+ "contract/E1": {
+  "message": "Only throw (and declare in `@throws`) errors of the super-class contract or their sub-classes; every error of the public API extends `WdkError`.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-errors/SKILL.md#e1-only-throw-errors-declared-in-the-super-class-throws-or-their-sub-classes"
+ },
+ "contract/E2": {
+  "message": "Don't turn every failure into one declared error: match the external errors that can occur, translate each, and re-throw the rest.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-errors/SKILL.md#e2-map-the-errors-of-external-dependencies-to-declared-errors--after-checking-what-they-can-throw"
+ },
+ "contract/E4": {
+  "message": "This error is thrown here and belongs to the super-class contract: declare it in the method's own `@throws`.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-errors/SKILL.md#e4-implementations-narrow-the-super-class-throws-to-what-they-can-throw--never-widen-it"
+ },
+ "contract/R8": {
+  "message": "Overridden methods need the full JSDoc of their super-class definition: keep its description and tags, then add what is specific to this implementation.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-jsdocs/SKILL.md#r8-always-provide-full-jsdoc-on-overridden-methods"
+ },
+ "deprecdiff/R35": {
+  "message": "`@deprecated` does not undo a breaking type change: this type no longer means / is no longer accepted where it was. Keep accepting the old type (e.g. an overload) or remove it and its re-exports and take the break.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-jsdocs/SKILL.md#r35-dont-use-deprecated-to-mask-a-breaking-type-change"
+ },
+ "dts/TD7": {
+  "message": "JSDoc `@interface` classes must be declared as `interface` (not `class`) in `.d.ts`.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-dts/SKILL.md#td7-interfaces-use-interface-in-dts"
+ },
+ "dts/TD8": {
+  "message": "JSDoc `@abstract` classes must be declared as `abstract class` in `.d.ts`.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-dts/SKILL.md#td8-abstract-classes-use-abstract-class-in-dts"
+ },
+ "dtsdiff/TD1": {
+  "message": "This PR changes the public JSDoc types / parameters of this member, but its `.d.ts` declaration was not updated: hand-edit the declaration to match (do not run `npm run build:types`).",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-dts/SKILL.md#td1-update-dts-manually-after-api-changes--do-not-run-npm-run-buildtypes"
+ },
+ "dtsfile/TD6": {
+  "message": "This component is internal: don't declare it in `types/` (mark it `@internal` and leave it out).",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-dts/SKILL.md#td6-exclude-internal-types-from-types-folder"
+ },
+ "dtspair/R23": {
+  "message": "The `.d.ts` declaration doesn't match the runtime types of its JavaScript source: update it by hand.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-jsdocs/SKILL.md#r23-ensure-dts-types-match-runtime-types"
+ },
+ "exports/TD3": {
+  "message": "This type is part of the public API: export it from `index.js`.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-dts/SKILL.md#td3-export-the-whole-public-api-from-indexjs"
+ },
+ "exports/TD4": {
+  "message": "This type comes from a parent WDK module: re-export it from `index.js` so consumers don't need the parent package.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-dts/SKILL.md#td4-re-export-parent-module-types-from-child-modules"
+ },
+ "exports/TD5": {
+  "message": "Export every error the public API declares from both `index.js` and `types/`.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-dts/SKILL.md#td5-export-every-error-the-public-api-declares-from-both-indexjs-and-types"
+ },
+ "exports/TD6": {
+  "message": "A public or protected member must not reference an internal component: make the component public or stop referencing it.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-dts/SKILL.md#td6-exclude-internal-types-from-types-folder"
+ },
+ "imports/R10": {
+  "message": "Import types with a single-line `@typedef`: the module's own types from their folder's `index.js`, SDK types (WDK packages included) directly from the SDK.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-jsdocs/SKILL.md#r10-import-types-via-single-line-typedef-local-types-from-their-folders-indexjs-sdk-types-from-the-sdk"
+ },
+ "imports/R24": {
+  "message": "This `@typedef` import is not used in the file: remove it.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-jsdocs/SKILL.md#r24-remove-unused-typedef-imports"
+ },
+ "jsdoc/E6": {
+  "message": "Never declare `NotImplementedError` or `AssertionError` in `@throws`; they are not part of any method's contract.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-errors/SKILL.md#e6-never-declare-notimplementederror-or-assertionerror-in-throws"
+ },
  "jsdoc/R1": {
   "message": "JSDoc block must start with a plain-text description before any tags.",
   "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-jsdocs/SKILL.md#r1-every-jsdoc-block-must-start-with-a-plain-text-description-before-any-tags"
@@ -87,6 +155,42 @@
   "message": "Drop `@extends` when the class already uses the `extends` keyword, and give a generic interface its type argument in `@implements`.",
   "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-jsdocs/SKILL.md#r9-use-implements-for-interfaces-extends-only-for-real-inheritance"
  },
+ "method/E7": {
+  "message": "Throw `NotImplementedError` only from interface and `@abstract` methods; implement the method instead.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-errors/SKILL.md#e7-notimplementederror-is-only-a-placeholder-for-missing-implementations"
+ },
+ "method/E8": {
+  "message": "Don't use `AssertionError` to validate caller input; throw `ValueError` (or the declared error).",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-errors/SKILL.md#e8-assertionerror-only-for-internal-invariants--and-as-rarely-as-possible"
+ },
+ "method/R16": {
+  "message": "`@returns` must include `| null` when the method can return null.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-jsdocs/SKILL.md#r16-returns-must-include--null-when-method-can-return-null"
+ },
+ "method/R19": {
+  "message": "Tag placeholder methods of abstract classes with `@abstract`, and a class with `@abstract` methods with `@abstract`.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-jsdocs/SKILL.md#r19-use-abstract-for-abstract-methods-interface-for-interface-classes"
+ },
+ "method/R27": {
+  "message": "Document each mode as its own `@overload` block, with a mode-specific parameter name.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-jsdocs/SKILL.md#r27-overloads-one-overload-block-per-mode-with-overload-specific-names-and-throws"
+ },
+ "method/R31": {
+  "message": "Type the parameter as `Pick<Config, ...>` of the fields the method reads, not `Partial<Config>`.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-jsdocs/SKILL.md#r31-use-pickconfig--not-partialconfig-when-the-function-only-needs-specific-fields"
+ },
+ "method/R33": {
+  "message": "User-facing numeric inputs accept `number | bigint`, and chain ids `string | number`.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-jsdocs/SKILL.md#r33-flexible-input-types-for-numerics-and-chain-identifiers"
+ },
+ "mocks/R9": {
+  "message": "Only mock external dependencies: this WDK function touches no I/O, so the test must use its real implementation.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-tests/SKILL.md#r9-only-mock-external-dependencies"
+ },
+ "testcov/R10": {
+  "message": "This public method has no tests; add a describe with unit tests for it.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-tests/SKILL.md#r10-new-methods-must-have-tests"
+ },
  "tests/R1": {
   "message": "Assert a concrete value, not existence, type, range or pattern.",
   "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-tests/SKILL.md#r1-assert-concrete-values-never-properties-or-types"
@@ -106,5 +210,29 @@
  "tests/R7": {
   "message": "Use `toBe` for primitive values, `toEqual` only for objects and arrays.",
   "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-tests/SKILL.md#r7-use-tobe-for-primitives-toequal-only-for-objectsarrays"
+ },
+ "testsuite/R11": {
+  "message": "Cover the method's documented contract; add a test for this optional parameter or documented @throws condition.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-tests/SKILL.md#r11-cover-parameter-variants-and-edge-cases"
+ },
+ "testsuite/R3": {
+  "message": "Keep one unit per test and no redundancy; remove the repeated test or assertion, or hardcode the value another SUT method produced.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-tests/SKILL.md#r3-one-unit-per-test--and-no-redundant-tests-or-assertions"
+ },
+ "testsuite/R6": {
+  "message": "Assert every relevant field of the returned object.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-tests/SKILL.md#r6-assert-all-relevant-return-fields"
+ },
+ "testsuite/R8": {
+  "message": "A hook may hold only setup every test in its suite needs, and must not compute expected values with the SUT; move it into the tests that need it or hardcode the value.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-tests/SKILL.md#r8-hooks-hold-only-the-setup-every-test-in-the-suite-shares"
+ },
+ "throwdiff/E5": {
+  "message": "This condition used to throw an error the method declares; returning a value / ignoring it instead changes the method's behavior (LSP). Throw the declared error.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-errors/SKILL.md#e5-narrowing-must-never-change-the-methods-behavior"
+ },
+ "typesindex/TD2": {
+  "message": "This public type is missing from `types/index.d.ts`: add its declaration by hand.",
+  "url": "https://github.com/tetherto/wdk-agent-skills/blob/main/skills/reviews/wdk-review-dts/SKILL.md#td2-update-typesindexdts-when-adding-new-public-types"
  }
 }
