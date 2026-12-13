@@ -1,5 +1,5 @@
 {
- "_doc": "Per-rule switch read by review_pr.py, keyed <skill>/<rule> (63 rules: jsdocs 35, tests 11, errors 8, dts 9). mode: on = normal finding (counts for --fail-on-findings); advisory = posted with an (advisory) label, never fails the check; off = dropped. threshold: minimum model confidence (0.0 = none). Set from GATE_R12.json by training/make_rules.py: PASS -> on, too few cases / FAIL -> advisory, recall 0 or not trained -> off. Set from GATE_R12.json by training/make_rules.py: PASS -> on, too few cases / FAIL -> advisory, recall 0 or not trained -> off.",
+ "_doc": "Per-rule switch read by review_pr.py, keyed <skill>/<rule> (63 rules: jsdocs 35, tests 11, errors 8, dts 9). mode: on = normal finding (counts for --fail-on-findings); advisory = posted with an (advisory) label, never fails the check; off = dropped. threshold: minimum model confidence (0.0 = none). Set from GATE_R12.json by training/make_rules.py: PASS -> on, too few cases / FAIL -> advisory, recall 0 or not trained -> off. Set from GATE_R12.json by training/make_rules.py: PASS -> on, too few cases / FAIL -> advisory, recall 0 or not trained -> off. Set from GATE_R12.json by training/make_rules.py: PASS -> on, too few cases / FAIL -> advisory, recall 0 or not trained -> off.",
  "jsdocs/R1": {
   "mode": "on",
   "threshold": 0.0
@@ -186,7 +186,7 @@
   "threshold": 0.0
  },
  "errors/E1": {
-  "mode": "on",
+  "mode": "advisory",
   "threshold": 0.9275
  },
  "errors/E2": {
@@ -234,7 +234,7 @@
   "threshold": 0.0
  },
  "dts/TD5": {
-  "mode": "on",
+  "mode": "advisory",
   "threshold": 0.0
  },
  "dts/TD6": {
