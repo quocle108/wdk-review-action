@@ -35,6 +35,9 @@ inputs:
   ollama-version:
     description: Ollama version to install.
     default: 0.40.19
+  model-token:
+    description: Read-only token for downloading the model release when the action repo is private (Contents read on that repo only). Empty = github-token.
+    default: ""
   install-deps:
     description: Run `npm ci --ignore-scripts` so cross-file rules can read parent classes, exports and SDK types.
     default: "true"
@@ -80,7 +83,7 @@ runs:
       if: inputs.step != 'post' && inputs.step != 'comments' && steps.cache.outputs.cache-hit != 'true'
       shell: bash
       env:
-        GH_TOKEN: ${{ inputs.github-token }}
+        GH_TOKEN: ${{ inputs.model-token != '' && inputs.model-token || inputs.github-token }}
       run: |
         mkdir -p ~/wdk-model && cd ~/wdk-model
         gh release download "${{ inputs.model-release }}" --repo "${{ inputs.model-repo }}" --pattern 'wdk-review.gguf.part-*'

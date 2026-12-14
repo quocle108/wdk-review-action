@@ -16,6 +16,8 @@ on:
       max-chunks: { type: number, default: 3000 }
       fail-on-findings: { type: boolean, default: false }
       comments: { type: boolean, default: true, description: "true: comments.yml posts PR comments; false: warnings on the lines" }
+    secrets:
+      WDK_REVIEW_MODEL_TOKEN: { required: false, description: "read-only token for the model release when wdk-review-action is private" }
 
 jobs:
   plan:
@@ -30,6 +32,7 @@ jobs:
         uses: quocle108/wdk-review-action@v2
         with:
           step: plan
+          model-token: ${{ secrets.WDK_REVIEW_MODEL_TOKEN }}
           max-runners: ${{ inputs.max-runners }}
           chunks-per-runner: ${{ inputs.chunks-per-runner }}
           model-release: ${{ inputs.model-release }}
@@ -51,6 +54,7 @@ jobs:
       - uses: quocle108/wdk-review-action@v2
         with:
           step: review
+          model-token: ${{ secrets.WDK_REVIEW_MODEL_TOKEN }}
           shard: ${{ matrix.shard }}
           shards: ${{ needs.plan.outputs.runners }}
           model-release: ${{ inputs.model-release }}
