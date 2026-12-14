@@ -1,0 +1,12 @@
+{
+ "_doc": "The wdk-agent-skills files the current model (release below) was trained on. skills-check.yml compares them with upstream every week; a change means the model may be out of date (e.g. renamed error classes for E6) and needs a retrain.",
+ "model_release": "model-v12",
+ "source_repo": "tetherto/wdk-agent-skills",
+ "source_commit": "65a4ac19cef89c93e47a4164715c0e445e3355cd",
+ "sha256": {
+  "skills/reviews/wdk-review-jsdocs/SKILL.md": "bbede805a22e7d374b4f22c1c889525f3be8d79837d073194694fac146801195",
+  "skills/reviews/wdk-review-tests/SKILL.md": "c9696eb04c67d4f25c22c312d8663d7f0d3861fd63d725273ab890e6e97a2c55",
+  "skills/reviews/wdk-review-errors/SKILL.md": "cce2ea561447f1db83ecb6de0eb9ec2a735cdd996463170bec93c12a0ffed3a7",
+  "skills/reviews/wdk-review-dts/SKILL.md": "aff3972d8253a08ee1c0172da28b15581cad5f3225eb1c79bc24f0702b19d45c"
+ }
+}

@@ -1,0 +1,44 @@
+# Weekly: are the review skills still the ones the model was trained on? If wdk-agent-skills changed a skill file
+# (new rule, renamed error class, changed wording), the model may be out of date: the job fails and opens an issue
+# "Review skills changed: retrain needed" (once; it is not reopened while an issue is open).
+name: Skills check
+on:
+  schedule:
+    - cron: "0 6 * * 1"     # Mondays 06:00 UTC
+  workflow_dispatch:
+permissions:
+  contents: read
+  issues: write
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Compare with upstream
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, subprocess, urllib.request
+          lock = json.load(open("skills.lock.json"))
+          changed = []
+          for path, want in lock["sha256"].items():
+              url = f"https://raw.githubusercontent.com/{lock['source_repo']}/main/{path}"
+              got = hashlib.sha256(urllib.request.urlopen(url, timeout=60).read()).hexdigest()
+              print(("same    " if got == want else "CHANGED ") + path)
+              if got != want:
+                  changed.append(path)
+          if changed:
+              body = ("These skill files changed upstream since the model was trained (" + lock["model_release"] +
+                      ", source " + lock["source_commit"][:7] + "):\n\n" + "\n".join(f"- `{p}`" for p in changed) +
+                      "\n\nCheck the diff; if rules or names (e.g. error classes) changed, rebuild the data and retrain, "
+                      "then update skills.lock.json.")
+              title = "Review skills changed: retrain needed"
+              open_issues = subprocess.run(["gh", "issue", "list", "--state", "open", "--search", title, "--json", "number"],
+                                           capture_output=True, text=True).stdout
+              if open_issues.strip() in ("", "[]"):
+                  subprocess.run(["gh", "issue", "create", "--title", title, "--body", body])
+              print(f"::error::{len(changed)} skill file(s) changed upstream: the model may be out of date")
+              raise SystemExit(1)
+          print("All skill files match the trained versions.")
+          PY
