@@ -28,7 +28,7 @@ inputs:
     default: "16"
   model-release:
     description: Release (tag) of the model repo that holds the GGUF parts; also the cache key.
-    default: model-v12
+    default: model-v0
   model-repo:
     description: Repo whose release holds the model.
     default: quocle108/wdk-review-action

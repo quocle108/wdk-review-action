@@ -11,7 +11,7 @@ on:
     inputs:
       max-runners: { type: number, default: 16, description: "at most this many runners for one PR" }
       chunks-per-runner: { type: number, default: 50, description: "one runner per this many chunks" }
-      model-release: { type: string, default: model-v12 }
+      model-release: { type: string, default: model-v0 }
       model-repo: { type: string, default: quocle108/wdk-review-action }
       max-chunks: { type: number, default: 3000 }
       fail-on-findings: { type: boolean, default: false }

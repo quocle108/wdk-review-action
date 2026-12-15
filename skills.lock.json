@@ -1,6 +1,6 @@
 {
  "_doc": "The wdk-agent-skills files the current model (release below) was trained on. skills-check.yml compares them with upstream every week; a change means the model may be out of date (e.g. renamed error classes for E6) and needs a retrain.",
- "model_release": "model-v12",
+ "model_release": "model-v0",
  "source_repo": "tetherto/wdk-agent-skills",
  "source_commit": "65a4ac19cef89c93e47a4164715c0e445e3355cd",
  "sha256": {

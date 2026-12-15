@@ -63,5 +63,5 @@ Single runner, no split, no fork support: `- uses: quocle108/wdk-review-action@v
   chunks and to skip the ones the model was never trained on; findings come from the model alone.
 - `messages.json`: the official message and skill link of every rule; `rules.json`: the per-rule switch and threshold.
 - `facts.py`, `facts4.py`: read facts from other files and the PR diff (parent `@throws`, exports, imports, .d.ts).
-- The model is in the release `model-v12` (split into parts because of GitHub's 2 GB file limit); it is cached
+- The model is in the release `model-v0` (split into parts because of GitHub's 2 GB file limit); it is cached
   per repo after the first run.
